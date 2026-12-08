@@ -55,6 +55,10 @@
   .spot input { flex:1; min-width:0; padding:8px 10px; }
   .spot button, .x { width:40px; height:40px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
   .spot.sel input { border-color:var(--accent); }
+  .sw { width:38px; height:38px; border-radius:10px; border:2px solid var(--line); flex:none; }
+  .sw.sel { outline:3px solid var(--accent); outline-offset:2px; }
+  .srow { display:flex; align-items:center; gap:8px; margin:8px 0; flex-wrap:wrap; }
+  .srow > span { width:100%; font-size:14px; color:var(--muted); }
   .tags { display:flex; flex-wrap:wrap; gap:6px; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:10px; font-size:14px; display:none; z-index:20; max-width:90vw; }
 </style>
@@ -92,6 +96,10 @@
     <button class="btn primary" id="send" type="button">Send to EDeck</button>
     <button class="btn" id="close" type="button">Close</button>
   </div>
+  <div class="box boardonly">
+    <h3>Board style</h3>
+    <div id="style"></div>
+  </div>
   <div class="box">
     <h3>Dice spots</h3>
     <p class="hint">Empty boxes sized for real dice. Drag them on the picture, and label them. Change the dice, not the screen.</p>
@@ -125,14 +133,18 @@ const CHIPS = [
   ["Dragons", "t:dragon"], ["Basic lands", "t:basic unique:art"],
 ];
 let next = null, loading = false, cards = [];
-const two = (k, labels, ys) => labels.map((l, i) => ({ kind: k, x: i % 2 ? 290 : 110, y: ys[Math.floor(i / 2)], label: l }));
+const two = (k, labels, ys) => labels.map(([l, color], i) => ({ kind: k, x: i % 2 ? 290 : 110, y: ys[Math.floor(i / 2)], label: l, color }));
 const BOARDS = [
-  { name: "Counter tray", title: "Counters", spots: two("d6", ["+1/+1", "Poison", "Energy", "Experience", "Stun", "Shield"], [140, 315, 490]) },
-  { name: "Commander damage", title: "Commander dmg", spots: two("d20", ["Opponent 1", "Opponent 2", "Opponent 3", "Opponent 4"], [170, 420]) },
-  { name: "Life (2 dice)", title: "Life", spots: [{ kind: "d6", x: 110, y: 200, label: "Tens" }, { kind: "d20", x: 290, y: 200, label: "Ones" },
-      { kind: "pip", x: 70, y: 430, label: "Monarch" }, { kind: "pip", x: 200, y: 430, label: "Initiative" }, { kind: "pip", x: 330, y: 430, label: "Blessing" }] },
-  { name: "Player mat", title: "Player 1", spots: [{ kind: "d20", x: 200, y: 175, label: "Life" }, ...two("d6", ["Poison", "Energy"], [400]), { kind: "pip", x: 200, y: 530, label: "Day / Night" }] },
-  { name: "Blank board", title: "My board", spots: [] },
+  { name: "Counter tray", title: "Counters", bg: "white", pat: "dots", fg: "blue", tc: "blue",
+    spots: two("d6", [["+1/+1", "green"], ["-1/-1", "red"], ["Poison", "black"], ["Energy", "yellow"], ["Experience", "blue"], ["Stun", "white"]], [150, 320, 490]) },
+  { name: "Commander damage", title: "Commander dmg", bg: "black", pat: "stripes", fg: "red", tc: "red",
+    spots: two("d20", [["Opponent 1", "blue"], ["Opponent 2", "green"], ["Opponent 3", "yellow"], ["Opponent 4", "white"]], [175, 420]) },
+  { name: "Life (2 dice)", title: "Life", bg: "white", pat: "checker", fg: "red", tc: "red",
+    spots: [{ kind: "d6", x: 110, y: 200, label: "Tens", color: "black" }, { kind: "d20", x: 290, y: 200, label: "Ones", color: "black" },
+      { kind: "pip", x: 70, y: 440, label: "Monarch", color: "yellow" }, { kind: "pip", x: 200, y: 440, label: "Initiative", color: "blue" }, { kind: "pip", x: 330, y: 440, label: "Blessing", color: "green" }] },
+  { name: "Player mat", title: "Player 1", bg: "blue", pat: "grid", fg: "white", tc: "yellow",
+    spots: [{ kind: "d20", x: 200, y: 175, label: "Life", color: "red" }, ...two("d6", [["Poison", "green"], ["Energy", "yellow"]], [360]), { kind: "pip", x: 200, y: 520, label: "Day / Night", color: "black" }] },
+  { name: "Blank board", title: "My board", bg: "white", pat: "none", fg: "blue", tc: "blue", spots: [] },
 ];
 BOARDS.forEach(b => {
   const el = document.createElement("button"); el.className = "pill"; el.textContent = "▦ " + b.name;
@@ -176,12 +188,13 @@ const copySpots = sp => (sp || []).map(x => ({ ...x }));
 
 function setMode(isBoard) {
   document.querySelectorAll(".cardonly").forEach(e => e.style.display = isBoard ? "none" : "");
+  document.querySelectorAll(".boardonly").forEach(e => e.style.display = isBoard ? "" : "none");
   $("title").style.display = isBoard ? "" : "none";
   $("name").style.display = $("setinfo").style.display = isBoard ? "none" : "";
 }
 function openBoard(b) {
   cur = null; cardImg = null; epaper = false; selSpot = -1;
-  ov = { counters: {}, tags: [], spots: copySpots(b.spots), title: b.title };
+  ov = { counters: {}, tags: [], spots: copySpots(b.spots), title: b.title, bg: b.bg || "white", pat: b.pat || "none", fg: b.fg || "blue", tc: b.tc || "blue" };
   $("title").value = b.title; $("flip").hidden = true; setMode(true);
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0;
   renderControls(); draw();
@@ -230,21 +243,41 @@ function renderControls() {
   $("spots").innerHTML = "";
   ov.spots.forEach((sp, i) => {
     const r = document.createElement("div"); r.className = "spot" + (i === selSpot ? " sel" : "");
-    r.innerHTML = `<span class="k">${SPOT_NAME[sp.kind]}</span><input type="text" maxlength="20" placeholder="Label (e.g. Stun)"><button type="button" title="Remove">✕</button>`;
+    r.innerHTML = `<span class="k">${SPOT_NAME[sp.kind]}</span><input type="text" maxlength="20" placeholder="Label (e.g. Stun)"><button type="button" class="sw" title="Color"></button><button type="button" title="Remove">✕</button>`;
     const inp = r.querySelector("input"); inp.value = sp.label || "";
+    const sw = r.querySelector(".sw"); sw.style.background = rgb(sp.color || "black");
+    sw.onclick = () => { sp.color = COLORS[(COLORS.indexOf(sp.color || "black") + 1) % COLORS.length]; selSpot = i; renderControls(); draw(); };
     inp.oninput = () => { sp.label = inp.value; draw(); };
     inp.onfocus = () => { selSpot = i; draw(); };
-    r.querySelector("button").onclick = () => { ov.spots.splice(i, 1); selSpot = -1; renderControls(); draw(); };
+    r.querySelector("button[title=Remove]").onclick = () => { ov.spots.splice(i, 1); selSpot = -1; renderControls(); draw(); };
     $("spots").append(r);
   });
+  $("style").innerHTML = "";
+  if (!cur) {
+    const row = (label, key, opts, isColor) => {
+      const r = document.createElement("div"); r.className = "srow"; r.innerHTML = `<span>${label}</span>`;
+      for (const o of opts) {
+        const b = document.createElement("button"); b.type = "button";
+        if (isColor) { b.className = "sw" + (ov[key] === o ? " sel" : ""); b.style.background = rgb(o); b.title = o; }
+        else { b.className = "pill" + (ov[key] === o ? " sel" : ""); b.textContent = o[0].toUpperCase() + o.slice(1); }
+        b.onclick = () => { ov[key] = o; renderControls(); draw(); }; r.append(b);
+      }
+      $("style").append(r);
+    };
+    row("Background", "bg", COLORS, true);
+    row("Pattern", "pat", PATTERNS);
+    if (ov.pat !== "none") row("Pattern color", "fg", COLORS, true);
+    row("Title color", "tc", COLORS, true);
+  }
   $("prev").textContent = epaper ? "Real colors" : "E-paper colors";
 }
+const COLORS = ["black", "white", "yellow", "red", "blue", "green"], PATTERNS = ["none", "stripes", "dots", "checker", "grid"];
 const SPOT_NAME = { d6: "D6", d6s: "Mini D6", d20: "D20", pip: "Token" };
 for (const [k, n] of Object.entries(SPOT_NAME)) {
   const b = document.createElement("button"); b.type = "button"; b.className = "pill"; b.textContent = "+ " + n;
   b.onclick = () => {
     if (ov.spots.length >= 16) return toast("16 spots max");
-    const n = ov.spots.length; ov.spots.push({ kind: k, x: 110 + (n % 2) * 180, y: 160 + (Math.floor(n / 2) % 3) * 160, label: "" });
+    const n = ov.spots.length; ov.spots.push({ kind: k, x: 110 + (n % 2) * 180, y: 160 + (Math.floor(n / 2) % 3) * 160, label: "", color: "black" });
     selSpot = ov.spots.length - 1; renderControls(); draw();
     $("spots").lastChild.querySelector("input").focus();
   };
@@ -258,7 +291,7 @@ $("close").onclick = () => $("sheet").classList.remove("open");
 
 // Same layout as draw_badges() in edeck_server.py
 const PAL = { black: [0,0,0], white: [255,255,255], yellow: [255,255,0], red: [255,0,0], blue: [0,0,255], green: [0,255,0] };
-const CSTYLE = { "+1/+1": ["green", "black"], "-1/-1": ["red", "white"], "Loyalty": ["black", "white"] };
+const CSTYLE = { "+1/+1": ["green", "white"], "-1/-1": ["red", "white"], "Loyalty": ["black", "white"] };
 const TSTYLE = { "Stun": ["yellow", "black"], "Tapped": ["red", "white"] };
 const rgb = n => `rgb(${PAL[n].join()})`;
 function counterLabel(n, v) { return n === "+1/+1" ? `+${v}/+${v}` : n === "-1/-1" ? `-${v}/-${v}` : `${n} ${v}`; }
@@ -266,7 +299,7 @@ function pillC(ctx, text, x, y, fill, color, right) {
   ctx.font = "bold 20px 'DejaVu Sans', Verdana, sans-serif";
   const w = Math.round(ctx.measureText(text).width) + 24, x0 = right ? x - w : x;
   ctx.beginPath(); ctx.roundRect(x0, y, w, 34, 17); ctx.fillStyle = rgb(fill); ctx.fill();
-  ctx.lineWidth = 2; ctx.strokeStyle = fill === "black" ? "#fff" : "#000"; ctx.stroke();
+  ctx.lineWidth = 2; ctx.strokeStyle = ["black", "green"].includes(fill) ? "#fff" : "#000"; ctx.stroke();
   ctx.fillStyle = rgb(color); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(text, x0 + w / 2, y + 18);
 }
 function badges(ctx, o) {
@@ -291,7 +324,8 @@ function spotPath(ctx, sp) {
 function drawSpots(ctx, spots) {
   spots.forEach((sp, i) => {
     const r = SPOT[sp.kind] / 2;
-    spotPath(ctx, sp); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = "#000"; ctx.stroke();
+    const c = sp.color || "black";
+    spotPath(ctx, sp); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = rgb(c === "white" ? "black" : c); ctx.stroke();
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#000";
     if (SPOT_TEXT[sp.kind]) { ctx.font = "bold 14px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillText(SPOT_TEXT[sp.kind], sp.x, sp.y); }
     if (sp.label) {
@@ -299,20 +333,27 @@ function drawSpots(ctx, spots) {
       const w = Math.round(ctx.measureText(sp.label).width) + 20;
       let ly = sp.y + r + 6; if (ly + 30 > 598) ly = sp.y - r - 36;
       const lx = Math.min(Math.max(sp.x - w / 2, 2), 398 - w);
-      ctx.beginPath(); ctx.roundRect(lx, ly, w, 30, 15); ctx.fillStyle = "#000"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
-      ctx.fillStyle = "#fff"; ctx.fillText(sp.label, lx + w / 2, ly + 16);
+      ctx.beginPath(); ctx.roundRect(lx, ly, w, 30, 15); ctx.fillStyle = rgb(c); ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = rgb(ink(c)); ctx.stroke();
+      ctx.fillStyle = rgb(ink(c)); ctx.fillText(sp.label, lx + w / 2, ly + 16);
     }
   });
 }
+const ink = c => ["white", "yellow"].includes(c) ? "black" : "white";
+function drawBoard(ctx, b) {   // same as board() in edeck_server.py
+  ctx.fillStyle = rgb(b.bg); ctx.fillRect(0, 0, 400, 600); ctx.fillStyle = rgb(b.fg);
+  if (b.pat === "stripes") for (let k = -600; k < 400; k += 40) { ctx.beginPath(); ctx.moveTo(k, 0); ctx.lineTo(k + 20, 0); ctx.lineTo(k + 620, 600); ctx.lineTo(k + 600, 600); ctx.fill(); }
+  else if (b.pat === "dots") { let row = 0; for (let y = 15; y < 600; y += 30, row++) for (let x = row % 2 ? 15 : 0; x < 415; x += 30) { ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 7); ctx.fill(); } }
+  else if (b.pat === "checker") { for (let y = 0; y < 600; y += 40) for (let x = 0; x < 400; x += 40) if ((x / 40 + y / 40) % 2) ctx.fillRect(x, y, 40, 40); }
+  else if (b.pat === "grid") { for (let x = 0; x < 400; x += 30) ctx.fillRect(x, 0, 2, 600); for (let y = 0; y < 600; y += 30) ctx.fillRect(0, y, 400, 2); }
+  if (b.title) {
+    ctx.fillStyle = rgb(b.tc); ctx.fillRect(0, 0, 400, 65); ctx.fillStyle = b.tc === "black" ? "#fff" : "#000"; ctx.fillRect(0, 64, 400, 4);
+    ctx.font = "bold 30px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = rgb(ink(b.tc)); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(b.title, 200, 34);
+  }
+}
 function draw() {
   const ctx = $("cv").getContext("2d");
-  if (!cur) {   // label board
-    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 400, 600);
-    if (ov.title) {
-      ctx.font = "bold 30px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = "#000"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(ov.title, 200, 34); ctx.fillStyle = rgb("blue"); ctx.fillRect(40, 58, 320, 5);
-    }
-  } else {
+  if (!cur) drawBoard(ctx, ov);
+  else {
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 600);
     if (!cardImg) return;
     const s = Math.min(400 / cardImg.width, 600 / cardImg.height), w = cardImg.width * s, h = cardImg.height * s;
@@ -427,7 +468,7 @@ async function writeJSON(o) {   // 0x02 starts a message; long messages go in 50
 
 $("send").onclick = async () => {
   let job;
-  if (!cur) job = { op: "board", title: ov.title || "", name: (ov.title || "Board") + " board", spots: ov.spots, counters: {}, tags: [] };
+  if (!cur) job = { op: "board", title: ov.title || "", name: (ov.title || "Board") + " board", spots: ov.spots, counters: {}, tags: [], bg: ov.bg, pat: ov.pat, fg: ov.fg, tc: ov.tc };
   else {
     const f = faceData();
     job = { op: "show", id: cur.id, face: face ? "back" : "front", name: f.name, counters: ov.counters, tags: ov.tags, spots: ov.spots };

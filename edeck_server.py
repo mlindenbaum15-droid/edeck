@@ -67,7 +67,7 @@ def fit(card):
 
 # ---------- badges (keep in sync with drawBadges() in docs/index.html) ----------
 BLACK, WHITE, YELLOW, RED, BLUE, GREEN = (0,0,0), (255,255,255), (255,255,0), (255,0,0), (0,0,255), (0,255,0)
-COUNTER_STYLE = {"+1/+1": (GREEN, BLACK), "-1/-1": (RED, WHITE), "Loyalty": (BLACK, WHITE)}
+COUNTER_STYLE = {"+1/+1": (GREEN, WHITE), "-1/-1": (RED, WHITE), "Loyalty": (BLACK, WHITE)}
 TAG_STYLE = {"Stun": (YELLOW, BLACK), "Tapped": (RED, WHITE)}
 
 def counter_label(name, n):
@@ -78,7 +78,7 @@ def counter_label(name, n):
 def pill(d, font, text, x, y, fill, color, right=False):
     w = int(d.textlength(text, font=font)) + 24
     x0 = x - w if right else x
-    outline = WHITE if fill == BLACK else BLACK
+    outline = WHITE if fill in (BLACK, GREEN) else BLACK
     d.rounded_rectangle((x0, y, x0 + w, y + 34), radius=17, fill=fill, outline=outline, width=2)
     d.text((x0 + w / 2, y + 17), text, font=font, fill=color, anchor="mm")
 
@@ -128,24 +128,49 @@ def draw_spots(img, spots):
     for s in spots:
         kind, x, y = s["kind"], s["x"], s["y"]
         shape, pts = spot_shape(kind, x, y)
-        if shape == "poly": d.polygon(pts, fill=WHITE, outline=BLACK, width=4)
-        elif shape == "circle": d.ellipse(pts, fill=WHITE, outline=BLACK, width=4)
-        else: d.rounded_rectangle(pts, radius=10, fill=WHITE, outline=BLACK, width=4)
+        c = s.get("color", "black")
+        edge = BLACK if c == "white" else COL[c]
+        if shape == "poly": d.polygon(pts, fill=WHITE, outline=edge, width=6)
+        elif shape == "circle": d.ellipse(pts, fill=WHITE, outline=edge, width=6)
+        else: d.rounded_rectangle(pts, radius=10, fill=WHITE, outline=edge, width=6)
         if SPOT_TEXT[kind]:
             d.text((x, y), SPOT_TEXT[kind], font=f14, fill=BLACK, anchor="mm")
         if s.get("label"):
             w = int(d.textlength(s["label"], font=f18)) + 20
             lx, ly = label_box(kind, x, y, w)
-            d.rounded_rectangle((lx, ly, lx + w, ly + 30), radius=15, fill=BLACK, outline=WHITE, width=2)
-            d.text((lx + w / 2, ly + 15), s["label"], font=f18, fill=WHITE, anchor="mm")
+            d.rounded_rectangle((lx, ly, lx + w, ly + 30), radius=15, fill=COL[c], outline=ink(c), width=2)
+            d.text((lx + w / 2, ly + 15), s["label"], font=f18, fill=ink(c), anchor="mm")
     return img
 
-def board(title):
-    img = Image.new("RGB", (W, H), "white")
+COL = {"black": BLACK, "white": WHITE, "yellow": YELLOW, "red": RED, "blue": BLUE, "green": GREEN}
+PATTERNS = ("none", "stripes", "dots", "checker", "grid")
+def ink(c):            # readable text/outline color on top of color c
+    return BLACK if c in ("white", "yellow") else WHITE
+
+def board(b):
+    """Label board background (keep in sync with drawBoard() in docs/index.html)."""
+    img = Image.new("RGB", (W, H), COL[b["bg"]])
     d = ImageDraw.Draw(img)
-    if title:
-        d.text((W / 2, 34), title, font=ImageFont.truetype(FONT, 30), fill=BLACK, anchor="mm")
-        d.rectangle((40, 58, W - 40, 62), fill=BLUE)
+    fg, pat = COL[b["fg"]], b["pat"]
+    if pat == "stripes":
+        for k in range(-H, W, 40):
+            d.polygon([(k, 0), (k + 20, 0), (k + 20 + H, H), (k + H, H)], fill=fg)
+    elif pat == "dots":
+        for row, y in enumerate(range(15, H, 30)):
+            for x in range(15 if row % 2 else 0, W + 15, 30):
+                d.ellipse((x - 5, y - 5, x + 5, y + 5), fill=fg)
+    elif pat == "checker":
+        for y in range(0, H, 40):
+            for x in range(0, W, 40):
+                if (x // 40 + y // 40) % 2: d.rectangle((x, y, x + 39, y + 39), fill=fg)
+    elif pat == "grid":
+        for x in range(0, W, 30): d.rectangle((x, 0, x + 1, H), fill=fg)
+        for y in range(0, H, 30): d.rectangle((0, y, W, y + 1), fill=fg)
+    if b["title"]:
+        tc = b["tc"]
+        d.rectangle((0, 0, W, 64), fill=COL[tc])
+        d.rectangle((0, 64, W, 67), fill=WHITE if tc == "black" else BLACK)
+        d.text((W / 2, 33), b["title"], font=ImageFont.truetype(FONT, 30), fill=ink(tc), anchor="mm")
     return img
 
 def six_color(img):
@@ -188,7 +213,7 @@ def worker():
         try:
             set_status("loading")
             if job.get("board"):
-                img = draw_spots(board(job["title"]), job["spots"])
+                img = draw_spots(board(job), job["spots"])
             else:
                 img = draw_spots(draw_badges(fit(get_card(job["id"], job["face"])), job), job["spots"])
             set_status("drawing", job)
@@ -199,6 +224,14 @@ def worker():
                     sys.path.append(LIB)
                     from waveshare_epd import epd4in0e
                     epd = epd4in0e.EPD()
+                    def busy_wait(self=epd, cfg=epd4in0e.epdconfig):   # driver waits forever if the panel never answers
+                        t = time.time()
+                        while cfg.digital_read(self.busy_pin) == 0:
+                            if time.time() - t > 60:
+                                raise RuntimeError("screen not responding")
+                            cfg.delay_ms(5)
+                        cfg.delay_ms(200)
+                    epd.ReadBusyH = busy_wait
                 epd.init()
                 epd.display(epd.getbuffer(img))
                 epd.sleep()
@@ -213,9 +246,13 @@ def clean(msg):
     for sp in (msg.get("spots") or [])[:16]:
         if sp.get("kind") not in SPOT: continue
         spots.append({"kind": sp["kind"], "x": max(0, min(W, int(sp["x"]))), "y": max(0, min(H, int(sp["y"]))),
-                      "label": str(sp.get("label", ""))[:20]})
+                      "label": str(sp.get("label", ""))[:20],
+                      "color": sp.get("color") if sp.get("color") in COL else "black"})
     if msg.get("op") == "board":
-        return {"board": True, "title": str(msg.get("title", ""))[:24], "spots": spots, "name": str(msg.get("title", ""))[:24]}
+        col = lambda k, dflt: msg.get(k) if msg.get(k) in COL else dflt
+        return {"board": True, "title": str(msg.get("title", ""))[:24], "spots": spots, "name": str(msg.get("title", ""))[:24],
+                "bg": col("bg", "white"), "fg": col("fg", "blue"), "tc": col("tc", "blue"),
+                "pat": msg.get("pat") if msg.get("pat") in PATTERNS else "none"}
     job = {"spots": spots, "id": str(uuid.UUID(str(msg["id"]))),
            "face": "back" if msg.get("face") in ("back", 1) else "front",
            "name": str(msg.get("name", ""))[:80]}

@@ -678,6 +678,9 @@ $("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard
 
 async function onStatus(s) {
   setStatus(s);
+  if (s === "wifi connected") toast("✅ The Pi is on Wi-Fi", 6000);
+  else if (s.startsWith("wifi failed")) toast("❌ Wi-Fi didn't work: " + s.slice(13), 8000);
+  else if (s.startsWith("saved ")) toast("✅ " + s + " on the Pi", 6000);
   if (s === "need-image" && lastSent?.bgimg) {
     const data = bgBlobs[lastSent.bgimg];
     if (!data) return toast("Open the board and send it again", 4000);

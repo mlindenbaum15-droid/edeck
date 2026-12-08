@@ -305,6 +305,10 @@ def submit(msg):
 def join_wifi(ssid, psk):
     set_status("joining wifi")
     import subprocess
+    try:   # Wi-Fi names are case-sensitive; forgive "Spelled with a k" vs "...K"
+        seen = subprocess.run(["nmcli", "-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "yes"], capture_output=True, text=True, timeout=20).stdout.splitlines()
+        ssid = next((x for x in seen if x.strip().lower() == ssid.strip().lower()), ssid)
+    except Exception: pass
     cmd = ["nmcli", "--wait", "30", "dev", "wifi", "connect", ssid] + (["password", psk] if psk else [])
     r = subprocess.run(cmd, capture_output=True, text=True)
     log.info("wifi join %s: %s", ssid, "ok" if r.returncode == 0 else r.stderr.strip()[:120])

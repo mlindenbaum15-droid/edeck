@@ -315,11 +315,33 @@ def join_wifi(ssid, psk):
     set_status("wifi connected" if r.returncode == 0 else "wifi failed: " + (r.stderr.strip().split(":")[-1].strip()[:40] or "error"))
 
 voice = None
+wifi_list = []
+
+def scan_wifi():
+    import subprocess
+    set_status("scanning wifi")
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "dev", "wifi", "list", "--rescan", "yes"],
+                             capture_output=True, text=True, timeout=30).stdout
+        nets = {}
+        for line in out.splitlines():
+            parts = re.split(r"(?<!\\):", line)
+            if len(parts) < 4 or not parts[0]: continue
+            ssid = parts[0].replace("\\:", ":")
+            sig = int(parts[1] or 0)
+            if ssid not in nets or nets[ssid]["signal"] < sig:
+                nets[ssid] = {"ssid": ssid, "signal": sig, "open": parts[2] in ("", "--"), "now": parts[3] == "*"}
+        wifi_list[:] = sorted(nets.values(), key=lambda n: -n["signal"])[:15]
+        set_status("wifi list ready")
+    except Exception as e:
+        set_status("wifi failed: scan " + str(e)[:30])
 
 def handle_cmd(msg):
     op = msg.get("op", "show")
     if op in ("show", "board"):
         submit(msg)
+    elif op == "scan":
+        threading.Thread(target=scan_wifi, daemon=True).start()
     elif op == "wifi":
         ssid, psk = str(msg.get("ssid", ""))[:64], str(msg.get("psk", ""))[:64]
         if not ssid: raise ValueError("no network name")
@@ -550,7 +572,7 @@ async def run_ble():
     def push(text):
         def _do():
             status_chr.set_value(text.encode()[:60])
-            state_chr.set_value(json.dumps({"status": state["status"], "card": state["card"]}).encode())
+            state_chr.set_value(json.dumps({"status": state["status"], "card": state["card"], "wifi": wifi_list}).encode())
         loop.call_soon_threadsafe(_do)
     listeners.append(push)
     log.info("ble advertising as EDeck")

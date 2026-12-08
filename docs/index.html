@@ -153,6 +153,8 @@
 <div id="pi" class="sheetlike"><div class="vbox" style="text-align:left">
   <h3 style="margin:0 0 4px">Put the EDeck online</h3>
   <p class="vsmall">Lets the Pi download new cards. Use home Wi-Fi or your phone's hotspot. Sent over Bluetooth.</p>
+  <button class="btn" id="scan" type="button" style="margin-bottom:8px">📶 Find networks</button>
+  <div id="nets" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
   <form id="wifif">
     <input id="ssid" type="text" placeholder="Wi-Fi name" autocomplete="off" style="width:100%;margin-bottom:6px">
     <input id="psk" type="password" placeholder="Password" autocomplete="off" style="width:100%;margin-bottom:6px">
@@ -171,7 +173,7 @@
 
 <script>
 const BASE = "-6b1c-4c6a-9d2e-3f1a8c0e7d01";
-const SVC = "e5de0001" + BASE, CMD = "e5de0002" + BASE, STATUS = "e5de0003" + BASE, IMG = "e5de0004" + BASE;
+const SVC = "e5de0001" + BASE, CMD = "e5de0002" + BASE, STATUS = "e5de0003" + BASE, IMG = "e5de0004" + BASE, STATE = "e5de0005" + BASE;
 const API = "https://api.scryfall.com";
 const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
@@ -237,6 +239,23 @@ $("piclose").onclick = () => $("pi").classList.remove("open");
 async function piCmd(o, done) {
   if (!bt) { toast("Connect to EDeck over Bluetooth first"); return; }
   try { await writeJSON(o); toast(done); } catch (e) { toast("Failed: " + e.message, 4000); }
+}
+$("scan").onclick = () => { $("nets").textContent = "Looking…"; piCmd({ op: "scan" }, "The Pi is looking for Wi-Fi…"); };
+async function showNets() {
+  try {
+    const st = JSON.parse(new TextDecoder().decode(await bt.state.readValue()));
+    $("nets").innerHTML = "";
+    if (!st.wifi?.length) { $("nets").textContent = "No networks found. Try again."; return; }
+    for (const n of st.wifi) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.style.textAlign = "left";
+      b.textContent = `${n.now ? "✓ " : ""}${n.ssid}  ${"▂▄▆█".slice(0, Math.max(1, Math.round(n.signal / 25)))}${n.open ? "  (open)" : "  🔒"}`;
+      b.onclick = () => {
+        $("ssid").value = n.ssid; $("psk").value = "";
+        if (n.open) piCmd({ op: "wifi", ssid: n.ssid, psk: "" }, "Connecting…"); else $("psk").focus();
+      };
+      $("nets").append(b);
+    }
+  } catch (e) { $("nets").textContent = "Couldn't read the list: " + e.message; }
 }
 $("wifif").onsubmit = e => { e.preventDefault(); if ($("ssid").value.trim()) piCmd({ op: "wifi", ssid: $("ssid").value.trim(), psk: $("psk").value }, "Sent. Watch the status line."); };
 $("deckf").onsubmit = e => { e.preventDefault(); const names = $("deck").value.split("\n").map(x => x.trim()).filter(x => x && !/^(deck|sideboard|commander|companion)$/i.test(x)); if (names.length) piCmd({ op: "cache", names }, `Saving ${names.length} cards on the Pi…`); };
@@ -634,7 +653,7 @@ function dither(ctx) {   // Floyd-Steinberg to the panel's 6 colors
 // ---------- connection: Bluetooth (main) or Wi-Fi when this page is served by the Pi ----------
 let bt = null, dev = null, wifi = false;
 function toast(t, ms = 2500) { const el = $("toast"); el.textContent = t; el.style.display = "block"; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = "none", ms); }
-const NICE = { listening: "listening on the Pi mic…", thinking: "working out what you said…", "joining wifi": "joining Wi-Fi…", ready: "ready", queued: "got it", loading: "loading card", "need-image": "sending picture…", receiving: "receiving picture", drawing: "drawing (about 25 s)", done: "done" };
+const NICE = { "scanning wifi": "looking for Wi-Fi…", "wifi list ready": "pick your Wi-Fi in ⚙", listening: "listening on the Pi mic…", thinking: "working out what you said…", "joining wifi": "joining Wi-Fi…", ready: "ready", queued: "got it", loading: "loading card", "need-image": "sending picture…", receiving: "receiving picture", drawing: "drawing (about 25 s)", done: "done" };
 function setStatus(t) { $("status").textContent = t ? "EDeck: " + (NICE[t] || t) : ""; }
 function connUI() {
   const on = !!bt;
@@ -656,7 +675,7 @@ async function connect() {
     dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: "EDeck" }], optionalServices: [SVC] });
     dev.addEventListener("gattserverdisconnected", () => { bt = null; connUI(); toast("EDeck disconnected"); });
     const svc = await (await dev.gatt.connect()).getPrimaryService(SVC);
-    bt = { cmd: await svc.getCharacteristic(CMD), img: await svc.getCharacteristic(IMG) };
+    bt = { cmd: await svc.getCharacteristic(CMD), img: await svc.getCharacteristic(IMG), state: await svc.getCharacteristic(STATE) };
     const st = await svc.getCharacteristic(STATUS);
     await st.startNotifications();
     st.addEventListener("characteristicvaluechanged", e => onStatus(new TextDecoder().decode(e.target.value)));
@@ -678,6 +697,7 @@ $("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard
 
 async function onStatus(s) {
   setStatus(s);
+  if (s === "wifi list ready") showNets();
   if (s === "wifi connected") toast("✅ The Pi is on Wi-Fi", 6000);
   else if (s.startsWith("wifi failed")) toast("❌ Wi-Fi didn't work: " + s.slice(13), 8000);
   else if (s.startsWith("saved ")) toast("✅ " + s + " on the Pi", 6000);

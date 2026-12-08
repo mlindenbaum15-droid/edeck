@@ -16,7 +16,7 @@ If the Pi has no internet, it answers "need-image" and the phone uploads the car
 
 HTTP: GET / (app), POST /api/show (same JSON as BLE show), GET /api/status, GET /api/preview?id=..
 """
-import asyncio, io, json, logging, os, queue, sys, threading, time, uuid
+import asyncio, io, json, math, logging, os, queue, sys, threading, time, uuid
 import urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from PIL import Image, ImageEnhance, ImageDraw, ImageFont
@@ -101,6 +101,53 @@ def draw_badges(img, ov):
         d.text((346, 529), str(ov["pt"])[:7], font=ImageFont.truetype(FONT, 28), fill=BLACK, anchor="mm")
     return img
 
+# ---------- dice spots: empty boxes sized for real dice, with a label (keep in sync with drawSpots() in docs/index.html)
+# The 4" panel is about 7.1 px per mm.
+SPOT = {"d6": 114, "d6s": 86, "d20": 150, "pip": 72}     # 16 mm d6, 12 mm d6, ~21 mm d20, 10 mm token
+SPOT_TEXT = {"d6": "D6", "d6s": "d6", "d20": "D20", "pip": ""}
+
+def spot_shape(kind, x, y):
+    r = SPOT[kind] / 2
+    if kind == "d20":
+        return "poly", [(x + r * math.cos(math.pi / 2 + i * math.pi / 3), y + r * math.sin(math.pi / 2 + i * math.pi / 3)) for i in range(6)]
+    if kind == "pip":
+        return "circle", (x - r, y - r, x + r, y + r)
+    return "rect", (x - r, y - r, x + r, y + r)
+
+def label_box(kind, x, y, w):
+    r = SPOT[kind] / 2
+    ly = y + r + 6
+    if ly + 30 > H - 2: ly = y - r - 36
+    lx = min(max(x - w / 2, 2), W - 2 - w)
+    return lx, ly
+
+def draw_spots(img, spots):
+    if not spots: return img
+    d = ImageDraw.Draw(img)
+    f18, f14 = ImageFont.truetype(FONT, 18), ImageFont.truetype(FONT, 14)
+    for s in spots:
+        kind, x, y = s["kind"], s["x"], s["y"]
+        shape, pts = spot_shape(kind, x, y)
+        if shape == "poly": d.polygon(pts, fill=WHITE, outline=BLACK, width=4)
+        elif shape == "circle": d.ellipse(pts, fill=WHITE, outline=BLACK, width=4)
+        else: d.rounded_rectangle(pts, radius=10, fill=WHITE, outline=BLACK, width=4)
+        if SPOT_TEXT[kind]:
+            d.text((x, y), SPOT_TEXT[kind], font=f14, fill=BLACK, anchor="mm")
+        if s.get("label"):
+            w = int(d.textlength(s["label"], font=f18)) + 20
+            lx, ly = label_box(kind, x, y, w)
+            d.rounded_rectangle((lx, ly, lx + w, ly + 30), radius=15, fill=BLACK, outline=WHITE, width=2)
+            d.text((lx + w / 2, ly + 15), s["label"], font=f18, fill=WHITE, anchor="mm")
+    return img
+
+def board(title):
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    if title:
+        d.text((W / 2, 34), title, font=ImageFont.truetype(FONT, 30), fill=BLACK, anchor="mm")
+        d.rectangle((40, 58, W - 40, 62), fill=BLUE)
+    return img
+
 def six_color(img):
     pal = Image.new("P", (1, 1)); pal.putpalette(PALETTE + (0,0,0) * 249)
     return img.quantize(palette=pal).convert("RGB")
@@ -140,7 +187,10 @@ def worker():
             job = jobs.get()
         try:
             set_status("loading")
-            img = draw_badges(fit(get_card(job["id"], job["face"])), job)
+            if job.get("board"):
+                img = draw_spots(board(job["title"]), job["spots"])
+            else:
+                img = draw_spots(draw_badges(fit(get_card(job["id"], job["face"])), job), job["spots"])
             set_status("drawing", job)
             if FAKE:
                 six_color(img).save(os.path.join(CACHE, "last.png")); time.sleep(2)
@@ -158,8 +208,15 @@ def worker():
             set_status("error: " + str(e)[:40])
 
 def clean(msg):
-    """Validate a show request from the phone."""
-    job = {"id": str(uuid.UUID(str(msg["id"]))),
+    """Validate a show/board request from the phone."""
+    spots = []
+    for sp in (msg.get("spots") or [])[:16]:
+        if sp.get("kind") not in SPOT: continue
+        spots.append({"kind": sp["kind"], "x": max(0, min(W, int(sp["x"]))), "y": max(0, min(H, int(sp["y"]))),
+                      "label": str(sp.get("label", ""))[:20]})
+    if msg.get("op") == "board":
+        return {"board": True, "title": str(msg.get("title", ""))[:24], "spots": spots, "name": str(msg.get("title", ""))[:24]}
+    job = {"spots": spots, "id": str(uuid.UUID(str(msg["id"]))),
            "face": "back" if msg.get("face") in ("back", 1) else "front",
            "name": str(msg.get("name", ""))[:80]}
     c = msg.get("counters") or {}
@@ -176,7 +233,7 @@ def submit(msg):
 
 def handle_cmd(msg):
     op = msg.get("op", "show")
-    if op == "show":
+    if op in ("show", "board"):
         submit(msg)
     elif op == "img":
         key = (str(uuid.UUID(msg["id"])), "back" if msg.get("face") == "back" else "front")
@@ -249,7 +306,7 @@ class Handler(SimpleHTTPRequestHandler):
             job = submit(json.loads(self.rfile.read(n) or b"{}"))
         except Exception as e:
             return self._json(400, {"error": str(e)})
-        self._json(200, {"ok": True, "id": job["id"]})
+        self._json(200, {"ok": True, "id": job.get("id")})
 
 def run_http():
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
@@ -269,7 +326,7 @@ async def run_ble():
             super().__init__("org.bluez.GattCharacteristic1")
             self.path = f"{SVC_PATH}/char{idx}"
             self.uuid_, self.flags, self.on_write, self.value = uuid_, flags, on_write, bytes(value)
-            self.wbuf = bytearray()
+            self.wbuf = bytearray(); self.chunk_start = 0
 
         def props(self):
             return {"UUID": Variant("s", self.uuid_), "Service": Variant("o", SVC_PATH),
@@ -340,11 +397,16 @@ async def run_ble():
         def Release(self): pass
 
     def on_cmd(value, off):
+        # A message may span several writes; each write may itself be a long write (offsets).
+        # The phone starts every message with 0x02.
         c = cmd_chr
-        if off == 0: c.wbuf = bytearray()
-        c.wbuf[off:off + len(value)] = value
+        if off == 0 and value[:1] == b"\x02":
+            c.wbuf = bytearray()
+        if off == 0: c.chunk_start = len(c.wbuf)
+        pos = c.chunk_start + off
+        c.wbuf[pos:pos + len(value)] = value
         try:
-            msg = json.loads(c.wbuf.decode())
+            msg = json.loads(bytes(c.wbuf).lstrip(b"\x02").decode())
         except ValueError:
             return                        # rest of a long write still coming
         c.wbuf = bytearray()

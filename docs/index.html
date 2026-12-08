@@ -48,6 +48,13 @@
   .ctr span.l { flex:1; }
   .ctr button { width:40px; height:40px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:20px; }
   .ctr b { min-width:28px; text-align:center; }
+  #cv { touch-action:none; }
+  .box p.hint { margin:0 0 8px; color:var(--muted); font-size:13px; }
+  .spot { display:flex; gap:6px; align-items:center; margin:6px 0; }
+  .spot .k { width:44px; font-size:13px; color:var(--muted); }
+  .spot input { flex:1; min-width:0; padding:8px 10px; }
+  .spot button, .x { width:40px; height:40px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  .spot.sel input { border-color:var(--accent); }
   .tags { display:flex; flex-wrap:wrap; gap:6px; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:10px; font-size:14px; display:none; z-index:20; max-width:90vw; }
 </style>
@@ -64,6 +71,7 @@
     <button class="btn" type="button" id="rand" title="Random card">🎲</button>
   </form>
   <div class="chips" id="chips"></div>
+  <div class="chips" id="boards"></div>
   <div id="status"></div>
 </header>
 <div id="connect">
@@ -75,6 +83,7 @@
 
 <div id="sheet"><div class="sheetin">
   <canvas id="cv" width="400" height="600"></canvas>
+  <input id="title" type="text" maxlength="24" placeholder="Board title" style="margin-top:10px;width:100%;flex:none">
   <div id="name"></div>
   <div id="setinfo"></div>
   <div class="actions">
@@ -84,10 +93,16 @@
     <button class="btn" id="close" type="button">Close</button>
   </div>
   <div class="box">
+    <h3>Dice spots</h3>
+    <p class="hint">Empty boxes sized for real dice. Drag them on the picture, and label them. Change the dice, not the screen.</p>
+    <div class="tags" id="addspot"></div>
+    <div id="spots" style="margin-top:8px"></div>
+  </div>
+  <div class="box cardonly">
     <h3>Counters</h3>
     <div id="ctrs"></div>
   </div>
-  <div class="box">
+  <div class="box cardonly">
     <h3>Tags</h3>
     <div class="tags" id="tags"></div>
     <form id="tagf" class="row" style="margin-top:8px"><input id="tagin" type="text" maxlength="16" placeholder="Custom tag"><button class="btn">Add</button></form>
@@ -110,6 +125,19 @@ const CHIPS = [
   ["Dragons", "t:dragon"], ["Basic lands", "t:basic unique:art"],
 ];
 let next = null, loading = false, cards = [];
+const two = (k, labels, ys) => labels.map((l, i) => ({ kind: k, x: i % 2 ? 290 : 110, y: ys[Math.floor(i / 2)], label: l }));
+const BOARDS = [
+  { name: "Counter tray", title: "Counters", spots: two("d6", ["+1/+1", "Poison", "Energy", "Experience", "Stun", "Shield"], [140, 315, 490]) },
+  { name: "Commander damage", title: "Commander dmg", spots: two("d20", ["Opponent 1", "Opponent 2", "Opponent 3", "Opponent 4"], [170, 420]) },
+  { name: "Life (2 dice)", title: "Life", spots: [{ kind: "d6", x: 110, y: 200, label: "Tens" }, { kind: "d20", x: 290, y: 200, label: "Ones" },
+      { kind: "pip", x: 70, y: 430, label: "Monarch" }, { kind: "pip", x: 200, y: 430, label: "Initiative" }, { kind: "pip", x: 330, y: 430, label: "Blessing" }] },
+  { name: "Player mat", title: "Player 1", spots: [{ kind: "d20", x: 200, y: 175, label: "Life" }, ...two("d6", ["Poison", "Energy"], [400]), { kind: "pip", x: 200, y: 530, label: "Day / Night" }] },
+  { name: "Blank board", title: "My board", spots: [] },
+];
+BOARDS.forEach(b => {
+  const el = document.createElement("button"); el.className = "pill"; el.textContent = "▦ " + b.name;
+  el.onclick = () => openBoard(b); $("boards").append(el);
+});
 CHIPS.forEach(([label, q]) => {
   const b = document.createElement("button"); b.className = "pill"; b.textContent = label;
   b.onclick = () => { $("q").value = q; search(q); }; $("chips").append(b);
@@ -143,11 +171,26 @@ $("rand").onclick = async () => openCard(await (await fetch(`${API}/cards/random
 // ---------- card sheet: counters, tags, preview ----------
 const COUNTERS = ["+1/+1", "-1/-1", "Loyalty", "Charge", "Shield"];
 const TAGS = ["Tapped", "Stun", "Flying", "Trample", "Haste", "Deathtouch", "Lifelink", "Vigilance", "First strike", "Hexproof", "Indestructible", "Menace", "Summoning sick"];
-let cur = null, face = 0, epaper = false, ov = { counters: {}, tags: [] }, cardImg = null;
+let cur = null, face = 0, epaper = false, ov = { counters: {}, tags: [], spots: [] }, cardImg = null, selSpot = -1;
+const copySpots = sp => (sp || []).map(x => ({ ...x }));
+
+function setMode(isBoard) {
+  document.querySelectorAll(".cardonly").forEach(e => e.style.display = isBoard ? "none" : "");
+  $("title").style.display = isBoard ? "" : "none";
+  $("name").style.display = $("setinfo").style.display = isBoard ? "none" : "";
+}
+function openBoard(b) {
+  cur = null; cardImg = null; epaper = false; selSpot = -1;
+  ov = { counters: {}, tags: [], spots: copySpots(b.spots), title: b.title };
+  $("title").value = b.title; $("flip").hidden = true; setMode(true);
+  $("sheet").classList.add("open"); $("sheet").scrollTop = 0;
+  renderControls(); draw();
+}
+$("title").oninput = () => { ov.title = $("title").value; draw(); };
 
 function openCard(c, keep) {
-  cur = c; face = keep?.face === "back" ? 1 : 0; epaper = false;
-  ov = keep ? { counters: { ...keep.counters }, tags: [...keep.tags] } : { counters: {}, tags: [] };
+  cur = c; face = keep?.face === "back" ? 1 : 0; epaper = false; selSpot = -1; setMode(false);
+  ov = keep ? { counters: { ...keep.counters }, tags: [...keep.tags], spots: copySpots(keep.spots) } : { counters: {}, tags: [], spots: [] };
   if (!keep && c.type_line?.includes("Planeswalker") && c.loyalty) ov.counters.Loyalty = +c.loyalty || 0;
   $("flip").hidden = !(c.card_faces && !c.image_uris);
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0;
@@ -184,7 +227,28 @@ function renderControls() {
     b.textContent = t; b.onclick = () => { ov.tags = ov.tags.includes(t) ? ov.tags.filter(x => x !== t) : [...ov.tags, t]; renderControls(); draw(); };
     $("tags").append(b);
   }
+  $("spots").innerHTML = "";
+  ov.spots.forEach((sp, i) => {
+    const r = document.createElement("div"); r.className = "spot" + (i === selSpot ? " sel" : "");
+    r.innerHTML = `<span class="k">${SPOT_NAME[sp.kind]}</span><input type="text" maxlength="20" placeholder="Label (e.g. Stun)"><button type="button" title="Remove">✕</button>`;
+    const inp = r.querySelector("input"); inp.value = sp.label || "";
+    inp.oninput = () => { sp.label = inp.value; draw(); };
+    inp.onfocus = () => { selSpot = i; draw(); };
+    r.querySelector("button").onclick = () => { ov.spots.splice(i, 1); selSpot = -1; renderControls(); draw(); };
+    $("spots").append(r);
+  });
   $("prev").textContent = epaper ? "Real colors" : "E-paper colors";
+}
+const SPOT_NAME = { d6: "D6", d6s: "Mini D6", d20: "D20", pip: "Token" };
+for (const [k, n] of Object.entries(SPOT_NAME)) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "pill"; b.textContent = "+ " + n;
+  b.onclick = () => {
+    if (ov.spots.length >= 16) return toast("16 spots max");
+    const n = ov.spots.length; ov.spots.push({ kind: k, x: 110 + (n % 2) * 180, y: 160 + (Math.floor(n / 2) % 3) * 160, label: "" });
+    selSpot = ov.spots.length - 1; renderControls(); draw();
+    $("spots").lastChild.querySelector("input").focus();
+  };
+  $("addspot").append(b);
 }
 function bump(name, d) { const n = Math.max(0, (ov.counters[name] || 0) + d); if (n) ov.counters[name] = n; else delete ov.counters[name]; renderControls(); draw(); }
 $("tagf").onsubmit = e => { e.preventDefault(); const t = $("tagin").value.trim(); if (t && !ov.tags.includes(t)) ov.tags.push(t); $("tagin").value = ""; renderControls(); draw(); };
@@ -216,14 +280,67 @@ function badges(ctx, o) {
     ctx.font = "bold 28px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = "#000"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(o.pt, 346, 530);
   }
 }
-function draw() {
-  const ctx = $("cv").getContext("2d"); ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 600);
-  if (!cardImg) return;
-  const s = Math.min(400 / cardImg.width, 600 / cardImg.height), w = cardImg.width * s, h = cardImg.height * s;
-  ctx.filter = "saturate(1.4) contrast(1.1)"; ctx.drawImage(cardImg, (400 - w) / 2, (600 - h) / 2, w, h); ctx.filter = "none";
-  badges(ctx, { ...ov, pt: ptString() });
-  if (epaper) dither(ctx);
+// Same layout as draw_spots() / board() in edeck_server.py. About 7.1 px per mm on the 4" panel.
+const SPOT = { d6: 114, d6s: 86, d20: 150, pip: 72 }, SPOT_TEXT = { d6: "D6", d6s: "d6", d20: "D20", pip: "" };
+function spotPath(ctx, sp) {
+  const r = SPOT[sp.kind] / 2, { x, y } = sp; ctx.beginPath();
+  if (sp.kind === "d20") { for (let i = 0; i < 6; i++) { const a = Math.PI / 2 + i * Math.PI / 3; ctx[i ? "lineTo" : "moveTo"](x + r * Math.cos(a), y + r * Math.sin(a)); } ctx.closePath(); }
+  else if (sp.kind === "pip") ctx.arc(x, y, r, 0, 2 * Math.PI);
+  else ctx.roundRect(x - r, y - r, 2 * r, 2 * r, 10);
 }
+function drawSpots(ctx, spots) {
+  spots.forEach((sp, i) => {
+    const r = SPOT[sp.kind] / 2;
+    spotPath(ctx, sp); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = "#000"; ctx.stroke();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#000";
+    if (SPOT_TEXT[sp.kind]) { ctx.font = "bold 14px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillText(SPOT_TEXT[sp.kind], sp.x, sp.y); }
+    if (sp.label) {
+      ctx.font = "bold 18px 'DejaVu Sans', Verdana, sans-serif";
+      const w = Math.round(ctx.measureText(sp.label).width) + 20;
+      let ly = sp.y + r + 6; if (ly + 30 > 598) ly = sp.y - r - 36;
+      const lx = Math.min(Math.max(sp.x - w / 2, 2), 398 - w);
+      ctx.beginPath(); ctx.roundRect(lx, ly, w, 30, 15); ctx.fillStyle = "#000"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.fillText(sp.label, lx + w / 2, ly + 16);
+    }
+  });
+}
+function draw() {
+  const ctx = $("cv").getContext("2d");
+  if (!cur) {   // label board
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 400, 600);
+    if (ov.title) {
+      ctx.font = "bold 30px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = "#000"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(ov.title, 200, 34); ctx.fillStyle = rgb("blue"); ctx.fillRect(40, 58, 320, 5);
+    }
+  } else {
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 600);
+    if (!cardImg) return;
+    const s = Math.min(400 / cardImg.width, 600 / cardImg.height), w = cardImg.width * s, h = cardImg.height * s;
+    ctx.filter = "saturate(1.4) contrast(1.1)"; ctx.drawImage(cardImg, (400 - w) / 2, (600 - h) / 2, w, h); ctx.filter = "none";
+    badges(ctx, { ...ov, pt: ptString() });
+  }
+  drawSpots(ctx, ov.spots);
+  if (epaper) dither(ctx);
+  else if (ov.spots[selSpot]) { spotPath(ctx, ov.spots[selSpot]); ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.strokeStyle = "#f2b134"; ctx.stroke(); ctx.setLineDash([]); }
+}
+// drag spots on the preview
+let drag = null;
+function cvPoint(e) { const r = $("cv").getBoundingClientRect(); return { x: (e.clientX - r.left) * 400 / r.width, y: (e.clientY - r.top) * 600 / r.height }; }
+$("cv").addEventListener("pointerdown", e => {
+  const p = cvPoint(e);
+  for (let i = ov.spots.length - 1; i >= 0; i--) {
+    const sp = ov.spots[i];
+    if (Math.hypot(p.x - sp.x, p.y - sp.y) < SPOT[sp.kind] / 2 + 10) {
+      drag = { i, dx: sp.x - p.x, dy: sp.y - p.y }; selSpot = i; $("cv").setPointerCapture(e.pointerId); renderControls(); draw(); return;
+    }
+  }
+});
+$("cv").addEventListener("pointermove", e => {
+  if (!drag) return; const p = cvPoint(e), sp = ov.spots[drag.i], r = SPOT[sp.kind] / 2;
+  sp.x = Math.round(Math.min(400 - r, Math.max(r, p.x + drag.dx))); sp.y = Math.round(Math.min(600 - r, Math.max(r, p.y + drag.dy))); draw();
+});
+$("cv").addEventListener("pointerup", () => drag = null);
+$("cv").addEventListener("pointercancel", () => drag = null);
 function dither(ctx) {   // Floyd-Steinberg to the panel's 6 colors
   const d = ctx.getImageData(0, 0, 400, 600), p = d.data, cols = Object.values(PAL), e = new Float32Array(400 * 600 * 3);
   for (let i = 0; i < 400 * 600; i++) for (let k = 0; k < 3; k++) e[i * 3 + k] = p[i * 4 + k];
@@ -279,14 +396,15 @@ $("bt").onclick = connect; $("connectbig").onclick = connect;
 let lastSent = store.get("onnow", null);
 function showOnNow() {
   if (!lastSent) return;
-  const bits = [lastSent.name, ...Object.entries(lastSent.counters).map(([n, v]) => counterLabel(n, v)), ...lastSent.tags];
+  const bits = [lastSent.name, ...Object.entries(lastSent.counters || {}).map(([n, v]) => counterLabel(n, v)), ...(lastSent.tags || []),
+    ...(lastSent.spots?.length ? [`${lastSent.spots.length} dice spot${lastSent.spots.length > 1 ? "s" : ""}`] : [])];
   $("onnow").textContent = "On EDeck: " + bits.join(" · ") + "  ✎"; $("onnow").style.display = "block";
 }
-$("onnow").onclick = async () => { const c = await (await fetch(`${API}/cards/${lastSent.id}`)).json(); openCard(c, lastSent); };
+$("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard(lastSent); const c = await (await fetch(`${API}/cards/${lastSent.id}`)).json(); openCard(c, lastSent); };
 
 async function onStatus(s) {
   setStatus(s);
-  if (s === "need-image" && lastSent) {
+  if (s === "need-image" && lastSent?.id) {
     try { await uploadImage(lastSent); } catch (e) { toast("Picture upload failed: " + e.message, 4000); }
   }
 }
@@ -302,12 +420,19 @@ async function uploadImage(job) {   // Pi has no internet: send it the card pict
     setStatus(`sending picture ${Math.round(100 * Math.min(1, (o + 500) / data.length))}%`);
   }
 }
-function writeJSON(o) { return bt.cmd.writeValueWithResponse(new TextEncoder().encode(JSON.stringify(o))); }
+async function writeJSON(o) {   // 0x02 starts a message; long messages go in 500-byte writes
+  const j = new TextEncoder().encode(JSON.stringify(o)), data = new Uint8Array(j.length + 1); data[0] = 2; data.set(j, 1);
+  for (let i = 0; i < data.length; i += 500) await bt.cmd.writeValueWithResponse(data.slice(i, i + 500));
+}
 
 $("send").onclick = async () => {
-  const f = faceData();
-  const job = { op: "show", id: cur.id, face: face ? "back" : "front", name: f.name, counters: ov.counters, tags: ov.tags };
-  const pt = ptString(); if (pt) job.pt = pt;
+  let job;
+  if (!cur) job = { op: "board", title: ov.title || "", name: (ov.title || "Board") + " board", spots: ov.spots, counters: {}, tags: [] };
+  else {
+    const f = faceData();
+    job = { op: "show", id: cur.id, face: face ? "back" : "front", name: f.name, counters: ov.counters, tags: ov.tags, spots: ov.spots };
+    const pt = ptString(); if (pt) job.pt = pt;
+  }
   try {
     if (bt) { lastSent = job; await writeJSON(job); toast("Sent over Bluetooth"); }
     else if (wifi) {

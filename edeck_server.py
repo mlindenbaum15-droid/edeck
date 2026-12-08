@@ -594,6 +594,7 @@ async def run_ble():
                 nets.pop()
             state_chr.set_value(blob)
         loop.call_soon_threadsafe(_do)
+    push.ble = True
     listeners.append(push)
     log.info("ble advertising as EDeck")
     await bus.wait_for_disconnect()
@@ -613,7 +614,7 @@ def main():
         threading.Event().wait()
     while True:                      # keep BLE alive; retry if BlueZ is not ready yet
         try:
-            listeners.clear()
+            listeners[:] = [f for f in listeners if not getattr(f, "ble", False)]   # drop the old BLE hook only
             asyncio.run(run_ble())
         except Exception:
             log.exception("ble failed, retrying in 10s")

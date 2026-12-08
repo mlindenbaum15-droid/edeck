@@ -96,29 +96,17 @@ class Voice:
                     devs.pop(d.path, None)
 
     # ---------- feedback ----------
-    # LED key: all lights off = ready and waiting. Green slow blink = starting up, green fast blink =
-    # listening, solid green = working on it / drawing, red blinking = it didn't work (screen says why).
+    # LEDs (Matt: like a camcorder): red on only while recording. Everything else dark.
     def _w(self, led, name, val):
         try: open(f"/sys/class/leds/{led}/{name}", "w").write(val)
         except Exception: pass
-
-    def _blink(self, led, on, off):
-        self._w(led, "trigger", "timer"); self._w(led, "delay_on", str(on)); self._w(led, "delay_off", str(off))
 
     def _solid(self, led, on):
         self._w(led, "trigger", "none"); self._w(led, "brightness", "1" if on else "0")
 
     def leds(self, state):
-        if state != "error" and time.time() > getattr(self, "err_until", 0): self._solid("PWR", False)   # red only for errors
-        if state == "starting": self._blink("ACT", 800, 800)
-        elif state == "idle": self._solid("ACT", False)
-        elif state == "listening": self._blink("ACT", 90, 90)
-        elif state == "working": self._solid("ACT", True)
-        elif state == "error":
-            self._solid("ACT", False); self._blink("PWR", 150, 150); self.err_until = time.time() + 6
-            def back():
-                time.sleep(6.2); self._solid("PWR", False)
-            threading.Thread(target=back, daemon=True).start()
+        self._solid("ACT", False)
+        self._solid("PWR", state == "listening")
 
     def on_status(self, text):
         if self.model is None and text in ("ready", "done"): return self.leds("starting")

@@ -64,6 +64,16 @@
   .artgrid img.sel { border-color:var(--accent); }
   .symchip img { width:22px; height:22px; vertical-align:middle; }
   .tags { display:flex; flex-wrap:wrap; gap:6px; }
+  #make { white-space:nowrap; }
+  #voice { position:fixed; inset:0; background:rgba(0,0,0,.9); display:none; z-index:15; align-items:center; justify-content:center; padding:16px; }
+  #voice.open { display:flex; }
+  .vbox { width:100%; max-width:420px; text-align:center; }
+  #vmic { width:110px; height:110px; border-radius:50%; margin:0 auto 14px; background:var(--accent); color:#1a1406; font-size:52px; display:flex; align-items:center; justify-content:center; border:0; }
+  #vmic.on { animation:pulse 1.2s infinite; }
+  @keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(242,177,52,.7); } 100% { box-shadow:0 0 0 28px rgba(242,177,52,0); } }
+  #vtext { min-height:48px; font-size:18px; margin-bottom:6px; }
+  #vhint { color:var(--muted); font-size:13px; margin-bottom:14px; }
+  #vf input { font-size:16px; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:10px; font-size:14px; display:none; z-index:20; max-width:90vw; }
 </style>
 </head>
@@ -76,7 +86,7 @@
   <button id="onnow" class="pill" type="button"></button>
   <form id="f" class="row">
     <input id="q" type="search" placeholder="Search cards (Scryfall syntax works)" autocomplete="off" enterkeyhint="search">
-    <button class="btn" type="button" id="rand" title="Random card">🎲</button>
+    <button class="btn primary" type="button" id="make" title="Say what card you want">🎤 Make a card</button>
   </form>
   <div class="chips" id="chips"></div>
   <div class="chips" id="boards"></div>
@@ -127,6 +137,13 @@
     <div class="tags" id="tags"></div>
     <form id="tagf" class="row" style="margin-top:8px"><input id="tagin" type="text" maxlength="16" placeholder="Custom tag"><button class="btn">Add</button></form>
   </div>
+</div></div>
+<div id="voice"><div class="vbox">
+  <button id="vmic" type="button" title="Tap to talk">🎤</button>
+  <div id="vtext">Say what you want</div>
+  <div id="vhint">"Ancient Copper Dragon with a D6 stun counter"<br>"Grizzly Bears, tapped, with a D20 for +1/+1"<br>"Commander damage board"</div>
+  <form id="vf" class="row"><input id="vin" type="text" placeholder="Or type it here" autocomplete="off" enterkeyhint="go"><button class="btn primary">Make it</button></form>
+  <button class="btn" id="vclose" type="button" style="margin-top:12px">Cancel</button>
 </div></div>
 <div id="toast"></div>
 
@@ -192,7 +209,95 @@ async function load(url) {
 }
 new IntersectionObserver(es => { if (es[0].isIntersecting && next) load(next); }, { rootMargin: "800px" }).observe($("more"));
 $("f").onsubmit = e => { e.preventDefault(); $("q").blur(); search($("q").value.trim() || "is:commander"); };
-$("rand").onclick = async () => openCard(await (await fetch(`${API}/cards/random?q=has:image`)).json());
+// ---------- "Make a card": say (or type) what you want, get a ready-to-send preview ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+function listen() {
+  if (!SR) { $("vtext").textContent = "Type what you want"; $("vin").focus(); return; }
+  rec?.abort(); rec = new SR(); rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1;
+  let final = "";
+  rec.onstart = () => { $("vmic").classList.add("on"); $("vtext").textContent = "Listening…"; };
+  rec.onresult = e => { const t = [...e.results].map(r => r[0].transcript).join(" "); $("vtext").textContent = "“" + t + "”"; if (e.results[e.results.length - 1].isFinal) final = t; };
+  rec.onerror = e => { $("vtext").textContent = e.error === "not-allowed" ? "Microphone blocked. Allow it, or type below." : "Didn't catch that. Tap the mic or type."; };
+  rec.onend = () => { $("vmic").classList.remove("on"); if (final) makeFromText(final); };
+  rec.start();
+}
+$("make").onclick = () => { $("voice").classList.add("open"); $("vin").value = ""; $("vtext").textContent = "Say what you want"; listen(); };
+$("vmic").onclick = listen;
+$("vclose").onclick = () => { rec?.abort(); $("voice").classList.remove("open"); };
+$("vf").onsubmit = e => { e.preventDefault(); rec?.abort(); if ($("vin").value.trim()) makeFromText($("vin").value.trim()); };
+
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, eight: 8, ten: 10, twelve: 12, twenty: 20 };
+const LABEL_COLOR = [[/\+1\/\+1/, "green"], [/-1\/-1/, "red"], [/stun/i, "yellow"], [/poison/i, "black"], [/shield/i, "blue"], [/loyal/i, "black"],
+  [/life/i, "red"], [/energy/i, "yellow"], [/experience/i, "blue"], [/charge/i, "blue"], [/time|age|fade/i, "white"], [/oil/i, "black"]];
+const titleCase = t => t.replace(/\b([a-z])/g, m => m.toUpperCase());
+function normalize(t) {
+  return " " + t.toLowerCase()
+    .replace(/plus one\s*(slash|\/)?\s*plus one|\+1\s*(slash|\/|\s)\s*\+1|plus 1\s*plus 1/g, " +1/+1 ")
+    .replace(/minus one\s*(slash|\/)?\s*minus one|-1\s*(slash|\/|\s)\s*-1|minus 1\s*minus 1/g, " -1/-1 ")
+    .replace(/\b(?:d|dee|die|the)[\s.-]*(4|four|6|six|8|eight|10|ten|12|twelve|20|twenty)\b/g, (m, n) => " d" + (NUM[n] || n) + " ")
+    .replace(/\s+/g, " ") + " ";
+}
+function parseExtra(part, out) {
+  let p = normalize(part);
+  if (/\b(back|flip(ped)?|transformed|other) (side|face)\b|\btransformed\b/.test(p)) { out.face = "back"; return; }
+  let kind = null;
+  if (/\bd20\b/.test(p)) kind = "d20";
+  else if (/\bd(4|6|8|10|12)\b/.test(p)) kind = /\b(mini|small|little|tiny)\b/.test(p) ? "d6s" : "d6";
+  else if (/\b(bead|beads|pip|marker|glass)\b/.test(p)) kind = "pip";
+  else if (/\b(die|dice|counters?)\b/.test(p)) kind = /\b(mini|small|little|tiny)\b/.test(p) ? "d6s" : "d6";
+  const label = p.replace(/\b(d\d+|a|an|the|one|two|three|some|with|for|of|to|track|tracking|die|dice|counters?|spot|box|space|mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please)\b/g, " ")
+                 .replace(/\s+/g, " ").trim();
+  if (kind) {
+    const L = label.includes("/") ? label : titleCase(label);
+    out.spots.push({ kind, label: L.slice(0, 20), color: (LABEL_COLOR.find(([re]) => re.test(L)) || [0, "black"])[1] });
+  } else if (label) {
+    const tag = TAGS.find(t => t.toLowerCase() === label) || titleCase(label).slice(0, 16);
+    out.tags.push(tag);
+  }
+}
+const CARD_SLOTS = [[110, 205], [290, 205], [110, 430], [290, 430], [200, 310], [200, 520]];
+const BOARD_SLOTS = [[110, 160], [290, 160], [110, 330], [290, 330], [110, 500], [290, 500]];
+async function makeFromText(text) {
+  $("vtext").textContent = "Making “" + text + "”…";
+  const BACK = /\b(on )?(the )?(back|flip(ped)?|other) (side|face)( of)?\b|\b(transformed|flipped)\b/i, isBack = BACK.test(text);
+  if (isBack) text = text.replace(BACK, " ").replace(/\s+/g, " ");
+  const lower = text.toLowerCase();
+  // label boards: "commander damage board", "player mat for Sarah", "counter tray"
+  const tpl = BOARDS.find(b => lower.includes(b.name.toLowerCase().replace(/ \(.*\)/, "")) || (lower.includes("board") && lower.includes(b.title.toLowerCase())));
+  const parts = text.trim().split(/\s*(?:,|\bwith\b|\band\b|\balso\b|\bplus\b(?! ?(one|1)))\s*/i).filter(x => x && !/^(one|1)$/i.test(x));
+  const out = { face: isBack ? "back" : "front", spots: [], tags: [] };
+  let name = (parts.shift() || "").replace(/^\s*(i want|i need|give me|make me|make|show me|show|put up|let me have|can i get|i'?d like)\s+/i, "").replace(/^((a|an|the|of)\s+)+/i, "").trim();
+  if (!tpl) parts.forEach(p => parseExtra(p, out));
+  if (tpl) {
+    const who = text.match(/\bfor ([a-z][\w' ]{0,20})$/i);
+    $("voice").classList.remove("open");
+    openBoard({ ...tpl, title: who ? titleCase(who[1]) : tpl.title });
+    toast("Made " + tpl.name + ". Check it, then Send."); return;
+  }
+  try {
+    let c = null, isToken = /\btokens?\b/i.test(name);
+    if (!isToken) {
+      const r = await fetch(`${API}/cards/named?` + new URLSearchParams({ fuzzy: name }));
+      if (r.ok) c = await r.json();
+    }
+    if (!c) {
+      const words = name.replace(/\btokens?\b/gi, " ").trim().split(/\s+/).filter(Boolean);
+      const COLORS_W = { white: "w", blue: "u", black: "b", red: "r", green: "g", colorless: "c" };
+      const tq = words.map(w => { const pt = w.match(/^(\d+)\/(\d+)$/); if (pt) return `pow=${pt[1]} tou=${pt[2]}`; if (COLORS_W[w.toLowerCase()]) return `c=${COLORS_W[w.toLowerCase()]}`; return `t:${w}`; });
+      for (const q of isToken ? [`t:token ${tq.join(" ")}`, `t:token ${words.join(" ")}`] : [name]) {
+        const d = await (await fetch(`${API}/cards/search?` + new URLSearchParams({ q, order: "released", dir: "desc" }))).json();
+        if (d.object === "list" && d.data.length) { c = d.data[0]; break; }
+      }
+    }
+    if (!c) { $("vtext").textContent = `Couldn't find a card called “${name}”. Try again.`; return; }
+    out.spots.forEach((sp, i) => { const [x, y] = CARD_SLOTS[i % CARD_SLOTS.length]; Object.assign(sp, { x, y }); });
+    $("voice").classList.remove("open");
+    openCard(c, { face: out.face, counters: {}, tags: out.tags, spots: out.spots });
+    const bits = [c.name, ...out.spots.map(s => `${SPOT_NAME[s.kind]} ${s.label}`.trim()), ...out.tags];
+    toast("Made: " + bits.join(" · ") + ". Check it, then Send.", 4000);
+  } catch (e) { $("vtext").textContent = "Something went wrong: " + e.message; }
+}
 
 // ---------- card sheet: counters, tags, preview ----------
 const COUNTERS = ["+1/+1", "-1/-1", "Loyalty", "Charge", "Shield"];

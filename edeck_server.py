@@ -324,6 +324,7 @@ def join_wifi(ssid, psk):
     if r.returncode == 0:
         r = subprocess.run(["nmcli", "--wait", "30", "con", "up", name], capture_output=True, text=True)
         if r.returncode != 0: subprocess.run(["nmcli", "con", "delete", name], capture_output=True)
+    os.sync()   # the Pi often loses power by being unplugged; make sure the saved network is on the SD card
     log.info("wifi join %s: %s", ssid, "ok" if r.returncode == 0 else r.stderr.strip()[:120])
     set_status("wifi connected" if r.returncode == 0 else "wifi failed: " + (r.stderr.strip().split(":")[-1].strip()[:40] or "error"))
 

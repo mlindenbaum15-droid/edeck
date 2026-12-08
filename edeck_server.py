@@ -174,6 +174,13 @@ def board(b):
     elif pat == "grid":
         for x in range(0, W, 30): d.rectangle((x, 0, x + 1, H), fill=fg)
         for y in range(0, H, 30): d.rectangle((0, y, W, y + 1), fill=fg)
+    if b.get("note"):                     # short message, e.g. after a voice request fails
+        f = ImageFont.truetype(FONT, 24); words, lines = b["note"].split(), [""]
+        for w in words:
+            if d.textlength((lines[-1] + " " + w).strip(), font=f) > W - 40: lines.append(w)
+            else: lines[-1] = (lines[-1] + " " + w).strip()
+        for i, line in enumerate(lines[:8]):
+            d.text((W / 2, 260 + i * 34), line, font=f, fill=ink(b["bg"]), anchor="mm")
     if b["title"]:
         tc = b["tc"]
         d.rectangle((0, 0, W, 64), fill=COL[tc])
@@ -259,6 +266,8 @@ def worker():
                 epd.display(epd.getbuffer(img))
                 epd.sleep()
             set_status("done")
+            if voice and job.get("id") and job.get("name"):
+                voice.remember(job["name"].split(" // ")[0], job["id"])
         except Exception as e:
             log.exception("draw failed")
             set_status("error: " + str(e)[:40])
@@ -277,7 +286,7 @@ def clean(msg):
                 "bg": col("bg", "white"), "fg": col("fg", "blue"), "tc": col("tc", "blue"),
                 "pat": msg.get("pat") if msg.get("pat") in PATTERNS else "none",
                 "bgimg": msg["bgimg"] if re.fullmatch(r"[0-9a-f]{16}", str(msg.get("bgimg", ""))) else None,
-                "fade": bool(msg.get("fade"))}
+                "fade": bool(msg.get("fade")), "note": str(msg.get("note", ""))[:200]}
     job = {"spots": spots, "id": str(uuid.UUID(str(msg["id"]))),
            "face": "back" if msg.get("face") in ("back", 1) else "front",
            "name": str(msg.get("name", ""))[:80]}
@@ -293,10 +302,30 @@ def submit(msg):
     set_status("queued")
     return job
 
+def join_wifi(ssid, psk):
+    set_status("joining wifi")
+    import subprocess
+    cmd = ["nmcli", "--wait", "30", "dev", "wifi", "connect", ssid] + (["password", psk] if psk else [])
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    log.info("wifi join %s: %s", ssid, "ok" if r.returncode == 0 else r.stderr.strip()[:120])
+    set_status("wifi connected" if r.returncode == 0 else "wifi failed: " + (r.stderr.strip().split(":")[-1].strip()[:40] or "error"))
+
+voice = None
+
 def handle_cmd(msg):
     op = msg.get("op", "show")
     if op in ("show", "board"):
         submit(msg)
+    elif op == "wifi":
+        ssid, psk = str(msg.get("ssid", ""))[:64], str(msg.get("psk", ""))[:64]
+        if not ssid: raise ValueError("no network name")
+        threading.Thread(target=join_wifi, args=(ssid, psk), daemon=True).start()
+    elif op == "cache":
+        if not voice: raise ValueError("voice not running")
+        names = [str(n)[:80] for n in (msg.get("names") or [])][:250]
+        threading.Thread(target=voice.cache_deck, args=(names,), daemon=True).start()
+    elif op == "listen":
+        if voice: threading.Thread(target=voice.handle_press, daemon=True).start()
     elif op == "img":
         size = int(msg["size"])
         if not 0 < size <= 2_000_000: raise ValueError("bad size")
@@ -527,6 +556,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=run_http, daemon=True).start()
+    global voice
+    if os.environ.get("EDECK_NO_VOICE") != "1":
+        try:
+            import edeck_voice
+            voice = edeck_voice.Voice(sys.modules[__name__]); voice.start()
+        except Exception:
+            log.exception("voice disabled")
     if os.environ.get("EDECK_NO_BLE") == "1":
         threading.Event().wait()
     while True:                      # keep BLE alive; retry if BlueZ is not ready yet

@@ -320,10 +320,22 @@ class Voice:
                     if e.code == 404: continue
                     raise
                 c = d["data"][0]; self.remember(c["name"], c["id"]); return c
+            # speech often mangles names ("Lighting mode"): closest real card name
+            lower = {n.lower(): n for n in self.names}
+            best = difflib.get_close_matches(name.lower(), list(lower), n=1, cutoff=0.55)
+            if best:
+                c = self._api("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": lower[best[0]]}))
+                self.remember(c["name"], c["id"]); return c
             raise RuntimeError(f"no card called {name}")
         except (urllib.error.URLError, OSError) as e:
             if isinstance(e, urllib.error.HTTPError) and e.code == 404:
-                raise RuntimeError(f"no card called {name}")
+                # speech often mangles names ("Lighting mode"): closest real card name
+            lower = {n.lower(): n for n in self.names}
+            best = difflib.get_close_matches(name.lower(), list(lower), n=1, cutoff=0.55)
+            if best:
+                c = self._api("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": lower[best[0]]}))
+                self.remember(c["name"], c["id"]); return c
+            raise RuntimeError(f"no card called {name}")
             log.info("offline, matching %r against saved cards", name)
         # offline: best match among cards whose picture is saved on the Pi
         saved = list(self.index)

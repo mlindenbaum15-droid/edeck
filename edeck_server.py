@@ -16,7 +16,7 @@ If the Pi has no internet, it answers "need-image" and the phone uploads the car
 
 HTTP: GET / (app), POST /api/show (same JSON as BLE show), GET /api/status, GET /api/preview?id=..
 """
-import asyncio, io, json, math, logging, os, queue, sys, threading, time, uuid
+import asyncio, io, json, math, re, logging, os, queue, sys, threading, time, uuid
 import urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from PIL import Image, ImageEnhance, ImageDraw, ImageFont
@@ -149,9 +149,17 @@ def ink(c):            # readable text/outline color on top of color c
 
 def board(b):
     """Label board background (keep in sync with drawBoard() in docs/index.html)."""
-    img = Image.new("RGB", (W, H), COL[b["bg"]])
+    if b.get("bgimg"):
+        img = get_bg(b["bgimg"])
+        img = ImageEnhance.Contrast(ImageEnhance.Color(img).enhance(1.4)).enhance(1.1)
+        if b.get("fade"):
+            img = Image.blend(img, Image.new("RGB", (W, H), "white"), 0.45)
+        pat = "none"
+    else:
+        img = Image.new("RGB", (W, H), COL[b["bg"]])
+        pat = b["pat"]
     d = ImageDraw.Draw(img)
-    fg, pat = COL[b["fg"]], b["pat"]
+    fg = COL[b["fg"]]
     if pat == "stripes":
         for k in range(-H, W, 40):
             d.polygon([(k, 0), (k + 20, 0), (k + 20 + H, H), (k + H, H)], fill=fg)
@@ -181,7 +189,7 @@ def six_color(img):
 state = {"status": "ready", "card": None, "updated": time.time()}
 jobs = queue.Queue()
 listeners = []          # callables(status_text)
-upload = {"key": None, "size": 0, "buf": bytearray(), "chunk_start": 0, "done": threading.Event()}
+upload = {"path": None, "size": 0, "buf": bytearray(), "chunk_start": 0, "done": threading.Event()}
 
 def set_status(text, card=None):
     state["status"] = text
@@ -193,16 +201,31 @@ def set_status(text, card=None):
         try: fn(text)
         except Exception: log.exception("listener")
 
+def wait_for_upload(path):
+    upload["done"].clear()
+    set_status("need-image")
+    if not upload["done"].wait(120) or not os.path.exists(path):
+        raise RuntimeError("no image")
+
 def get_card(cid, face):
     try:
         return fetch(cid, face)
     except Exception as e:
         log.info("no image from internet (%s), asking phone", e)
-    upload["done"].clear()
-    set_status("need-image")
-    if not upload["done"].wait(90) or not os.path.exists(cache_path(cid, face)):
-        raise RuntimeError("no image")
+    wait_for_upload(cache_path(cid, face))
     return Image.open(cache_path(cid, face)).convert("RGBA")
+
+def bg_path(h):
+    return os.path.join(CACHE, f"bg-{h}.img")
+
+def get_bg(h):
+    """Board background art, composed on the phone (400x600) and sent once."""
+    if not os.path.exists(bg_path(h)):
+        wait_for_upload(bg_path(h))
+    img = Image.open(bg_path(h)).convert("RGB")
+    if img.size != (W, H):
+        img = img.resize((W, H), Image.LANCZOS)
+    return img
 
 def worker():
     epd = None
@@ -252,7 +275,9 @@ def clean(msg):
         col = lambda k, dflt: msg.get(k) if msg.get(k) in COL else dflt
         return {"board": True, "title": str(msg.get("title", ""))[:24], "spots": spots, "name": str(msg.get("title", ""))[:24],
                 "bg": col("bg", "white"), "fg": col("fg", "blue"), "tc": col("tc", "blue"),
-                "pat": msg.get("pat") if msg.get("pat") in PATTERNS else "none"}
+                "pat": msg.get("pat") if msg.get("pat") in PATTERNS else "none",
+                "bgimg": msg["bgimg"] if re.fullmatch(r"[0-9a-f]{16}", str(msg.get("bgimg", ""))) else None,
+                "fade": bool(msg.get("fade"))}
     job = {"spots": spots, "id": str(uuid.UUID(str(msg["id"]))),
            "face": "back" if msg.get("face") in ("back", 1) else "front",
            "name": str(msg.get("name", ""))[:80]}
@@ -273,30 +298,38 @@ def handle_cmd(msg):
     if op in ("show", "board"):
         submit(msg)
     elif op == "img":
-        key = (str(uuid.UUID(msg["id"])), "back" if msg.get("face") == "back" else "front")
         size = int(msg["size"])
         if not 0 < size <= 2_000_000: raise ValueError("bad size")
-        upload.update(key=key, size=size, buf=bytearray(), chunk_start=0)
+        upload.update(path=upload_path(msg), size=size, buf=bytearray(), chunk_start=0)
         set_status("receiving")
     else:
         raise ValueError("unknown op")
 
+def upload_path(msg):
+    key = str(msg.get("key", ""))
+    if key.startswith("bg:"):
+        h = key[3:]
+        if not re.fullmatch(r"[0-9a-f]{16}", h): raise ValueError("bad key")
+        return bg_path(h)
+    return cache_path(str(uuid.UUID(msg["id"])), "back" if msg.get("face") == "back" else "front")
+
+def save_upload(path, data):
+    Image.open(io.BytesIO(data)).verify()
+    with open(path, "wb") as f:
+        f.write(data)
+    log.info("image uploaded (%d bytes) -> %s", len(data), os.path.basename(path))
+    upload["done"].set()
+
 def handle_img(value, offset):
-    if upload["key"] is None: return
+    if upload["path"] is None: return
     buf = upload["buf"]
     if offset == 0:                       # a new write (or the first part of a long write)
         upload["chunk_start"] = len(buf)
     pos = upload["chunk_start"] + offset
     buf[pos:pos + len(value)] = value
     if len(buf) >= upload["size"]:
-        cid, face = upload["key"]
-        data = bytes(buf[:upload["size"]])
-        Image.open(io.BytesIO(data)).verify()
-        with open(cache_path(cid, face), "wb") as f:
-            f.write(data)
-        upload["key"] = None
-        log.info("image uploaded over bluetooth (%d bytes)", len(data))
-        upload["done"].set()
+        path, upload["path"] = upload["path"], None
+        save_upload(path, bytes(buf[:upload["size"]]))
 
 # ---------- HTTP ----------
 class Handler(SimpleHTTPRequestHandler):
@@ -336,6 +369,15 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/upload":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if not 0 < n <= 2_000_000: raise ValueError("bad size")
+                save_upload(upload_path({"key": urllib.parse.parse_qs(u.query)["key"][0]}), self.rfile.read(n))
+            except Exception as e:
+                return self._json(400, {"error": str(e)})
+            return self._json(200, {"ok": True})
         if self.path != "/api/show":
             return self._json(404, {"error": "not found"})
         try:

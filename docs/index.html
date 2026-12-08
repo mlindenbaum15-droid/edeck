@@ -59,6 +59,10 @@
   .sw.sel { outline:3px solid var(--accent); outline-offset:2px; }
   .srow { display:flex; align-items:center; gap:8px; margin:8px 0; flex-wrap:wrap; }
   .srow > span { width:100%; font-size:14px; color:var(--muted); }
+  .artgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; max-height:340px; overflow-y:auto; }
+  .artgrid img { width:100%; border-radius:6px; display:block; cursor:pointer; border:2px solid transparent; }
+  .artgrid img.sel { border-color:var(--accent); }
+  .symchip img { width:22px; height:22px; vertical-align:middle; }
   .tags { display:flex; flex-wrap:wrap; gap:6px; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:10px; font-size:14px; display:none; z-index:20; max-width:90vw; }
 </style>
@@ -98,6 +102,14 @@
   </div>
   <div class="box boardonly">
     <h3>Board style</h3>
+    <div class="srow"><span>Background art</span></div>
+    <div class="tags" id="arttypes"></div>
+    <div id="artsearch" style="display:none;margin-top:8px">
+      <form id="artf" class="row"><input id="artq" type="search" placeholder="Search art (e.g. dragon, forest)"><button class="btn">Search</button></form>
+      <div id="artres" class="artgrid"></div>
+    </div>
+    <div class="tags" id="symbox" style="display:none;margin-top:8px"></div>
+    <div class="srow" id="fadebox" style="display:none"><span>Fade the art (labels stand out more)</span></div>
     <div id="style"></div>
   </div>
   <div class="box">
@@ -144,6 +156,8 @@ const BOARDS = [
       { kind: "pip", x: 70, y: 440, label: "Monarch", color: "yellow" }, { kind: "pip", x: 200, y: 440, label: "Initiative", color: "blue" }, { kind: "pip", x: 330, y: 440, label: "Blessing", color: "green" }] },
   { name: "Player mat", title: "Player 1", bg: "blue", pat: "grid", fg: "white", tc: "yellow",
     spots: [{ kind: "d20", x: 200, y: 175, label: "Life", color: "red" }, ...two("d6", [["Poison", "green"], ["Energy", "yellow"]], [360]), { kind: "pip", x: 200, y: 520, label: "Day / Night", color: "black" }] },
+  { name: "Mana pool", title: "Mana pool", bg: "white", tc: "black", art: { type: "symbols", syms: ["W", "U", "B", "R", "G"] }, fade: true,
+    spots: two("d6", [["White", "white"], ["Blue", "blue"], ["Black", "black"], ["Red", "red"], ["Green", "green"], ["Colorless", "yellow"]], [150, 320, 490]) },
   { name: "Blank board", title: "My board", bg: "white", pat: "none", fg: "blue", tc: "blue", spots: [] },
 ];
 BOARDS.forEach(b => {
@@ -194,7 +208,9 @@ function setMode(isBoard) {
 }
 function openBoard(b) {
   cur = null; cardImg = null; epaper = false; selSpot = -1;
-  ov = { counters: {}, tags: [], spots: copySpots(b.spots), title: b.title, bg: b.bg || "white", pat: b.pat || "none", fg: b.fg || "blue", tc: b.tc || "blue" };
+  ov = { counters: {}, tags: [], spots: copySpots(b.spots), title: b.title, bg: b.bg || "white", pat: b.pat || "none", fg: b.fg || "blue", tc: b.tc || "blue",
+         art: b.art ? { ...b.art } : null, fade: !!b.fade };
+  bgCanvas = null; $("artres").innerHTML = ""; renderArt(); composeBg();
   $("title").value = b.title; $("flip").hidden = true; setMode(true);
   $("sheet").classList.add("open"); $("sheet").scrollTop = 0;
   renderControls(); draw();
@@ -260,13 +276,12 @@ function renderControls() {
         const b = document.createElement("button"); b.type = "button";
         if (isColor) { b.className = "sw" + (ov[key] === o ? " sel" : ""); b.style.background = rgb(o); b.title = o; }
         else { b.className = "pill" + (ov[key] === o ? " sel" : ""); b.textContent = o[0].toUpperCase() + o.slice(1); }
-        b.onclick = () => { ov[key] = o; renderControls(); draw(); }; r.append(b);
+        b.onclick = () => { ov[key] = o; renderControls(); if (key === "bg" && ov.art) composeBg(); else draw(); }; r.append(b);
       }
       $("style").append(r);
     };
-    row("Background", "bg", COLORS, true);
-    row("Pattern", "pat", PATTERNS);
-    if (ov.pat !== "none") row("Pattern color", "fg", COLORS, true);
+    row(ov.art ? "Color behind the art" : "Background", "bg", COLORS, true);
+    if (!ov.art) { row("Pattern", "pat", PATTERNS); if (ov.pat !== "none") row("Pattern color", "fg", COLORS, true); }
     row("Title color", "tc", COLORS, true);
   }
   $("prev").textContent = epaper ? "Real colors" : "E-paper colors";
@@ -339,12 +354,92 @@ function drawSpots(ctx, spots) {
   });
 }
 const ink = c => ["white", "yellow"].includes(c) ? "black" : "white";
+// ---------- board background art: composed here at 400x600, sent to the Pi once (it keeps a copy) ----------
+const ART_TYPES = [["none", "None"], ["card", "Card art"], ["full", "Whole card"], ["token", "Token art"], ["symbols", "Symbols"]];
+const SYMS = ["W", "U", "B", "R", "G", "C", "E", "T", "Q", "PW", "CHAOS", "P", "S", "TK", "A", "H", "L", "D", "X"];
+const symUrl = c => `https://svgs.scryfall.io/card-symbols/${c}.svg`;
+let bgCanvas = null, bgBlobs = {};
+function renderArt() {
+  const t = ov.art?.type || "none";
+  $("arttypes").innerHTML = "";
+  for (const [k, n] of ART_TYPES) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "pill" + (t === k ? " sel" : ""); b.textContent = n;
+    b.onclick = () => {
+      if (k === "none") ov.art = null;
+      else if (k === "symbols") ov.art = { type: "symbols", syms: ov.art?.syms || ["W", "U", "B", "R", "G"] };
+      else { ov.art = { type: k, url: null }; $("artq").value = ""; artSearch(); }
+      renderArt(); renderControls(); composeBg();
+    };
+    $("arttypes").append(b);
+  }
+  $("artsearch").style.display = ["card", "full", "token"].includes(t) ? "" : "none";
+  $("symbox").style.display = t === "symbols" ? "" : "none";
+  $("fadebox").style.display = t === "none" ? "none" : "";
+  $("fadebox").querySelectorAll("button").forEach(b => b.remove());
+  for (const [v, n] of [[false, "Off"], [true, "On"]]) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "pill" + (ov.fade === v ? " sel" : ""); b.textContent = n;
+    b.onclick = () => { ov.fade = v; renderArt(); draw(); }; $("fadebox").append(b);
+  }
+  $("symbox").innerHTML = "";
+  if (t === "symbols") for (const c of SYMS) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "pill symchip" + (ov.art.syms.includes(c) ? " sel" : "");
+    b.innerHTML = `<img src="${symUrl(c)}" alt="${c}">`;
+    b.onclick = () => { const s = ov.art.syms; ov.art.syms = s.includes(c) ? s.filter(x => x !== c) : [...s, c]; if (!ov.art.syms.length) ov.art.syms = [c]; renderArt(); composeBg(); };
+    $("symbox").append(b);
+  }
+}
+async function artSearch() {
+  const t = ov.art?.type, q = $("artq").value.trim();
+  const query = t === "token" ? `t:token ${q}` : (q || "is:full") + " -t:token";
+  $("artres").textContent = "Loading…";
+  try {
+    const d = await (await fetch(`${API}/cards/search?` + new URLSearchParams({ q: query, unique: "art", order: "edhrec" }))).json();
+    $("artres").innerHTML = "";
+    if (d.object === "error") { $("artres").textContent = d.details; return; }
+    for (const c of d.data.slice(0, 60)) {
+      const thumb = img(c, 0, t === "full" ? "small" : "art_crop"), url = img(c, 0, t === "full" ? "large" : "art_crop");
+      if (!thumb) continue;
+      const i = document.createElement("img"); i.loading = "lazy"; i.src = thumb; i.alt = c.name; i.title = c.name;
+      if (ov.art?.url === url) i.className = "sel";
+      i.onclick = () => { ov.art = { type: t, url, name: c.name }; $("artres").querySelectorAll("img").forEach(x => x.className = ""); i.className = "sel"; composeBg(); };
+      $("artres").append(i);
+    }
+  } catch (e) { $("artres").textContent = "Search failed: " + e.message; }
+}
+$("artf").onsubmit = e => { e.preventDefault(); $("artq").blur(); artSearch(); };
+function loadImg(src) { return new Promise((ok, bad) => { const i = new Image(); i.crossOrigin = "anonymous"; i.onload = () => ok(i); i.onerror = () => bad(new Error("image failed")); i.src = src; }); }
+async function composeBg() {
+  const a = ov.art; bgCanvas = null;
+  if (!a || (a.type !== "symbols" && !a.url)) { draw(); return; }
+  const c = document.createElement("canvas"); c.width = 400; c.height = 600; const x = c.getContext("2d");
+  x.fillStyle = rgb(ov.bg); x.fillRect(0, 0, 400, 600);
+  try {
+    if (a.type === "symbols") {
+      const ims = await Promise.all(a.syms.map(s => loadImg(symUrl(s)))); let k = 0, row = 0;
+      for (let y = 40; y < 640; y += 80, row++) for (let x0 = row % 2 ? 40 : 0; x0 < 440; x0 += 80) x.drawImage(ims[k++ % ims.length], x0 - 28, y - 28, 56, 56);
+    } else {
+      const i = await loadImg(a.url);
+      const s = (a.type === "full" ? Math.min : Math.max)(400 / i.width, 600 / i.height), w = i.width * s, h = i.height * s;
+      x.drawImage(i, (400 - w) / 2, (600 - h) / 2, w, h);
+    }
+  } catch (e) { toast("Art failed to load"); return; }
+  if (ov.art === a) { bgCanvas = c; draw(); }
+}
+function hash16(b) { let h1 = 0x811c9dc5, h2 = 0x1b873593; for (const v of b) { h1 = Math.imul(h1 ^ v, 16777619); h2 = Math.imul(h2 ^ v, 2246822507); } return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0"); }
+async function bgBytes() { return new Uint8Array(await (await new Promise(r => bgCanvas.toBlob(r, "image/jpeg", 0.88))).arrayBuffer()); }
+
 function drawBoard(ctx, b) {   // same as board() in edeck_server.py
-  ctx.fillStyle = rgb(b.bg); ctx.fillRect(0, 0, 400, 600); ctx.fillStyle = rgb(b.fg);
-  if (b.pat === "stripes") for (let k = -600; k < 400; k += 40) { ctx.beginPath(); ctx.moveTo(k, 0); ctx.lineTo(k + 20, 0); ctx.lineTo(k + 620, 600); ctx.lineTo(k + 600, 600); ctx.fill(); }
-  else if (b.pat === "dots") { let row = 0; for (let y = 15; y < 600; y += 30, row++) for (let x = row % 2 ? 15 : 0; x < 415; x += 30) { ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 7); ctx.fill(); } }
-  else if (b.pat === "checker") { for (let y = 0; y < 600; y += 40) for (let x = 0; x < 400; x += 40) if ((x / 40 + y / 40) % 2) ctx.fillRect(x, y, 40, 40); }
-  else if (b.pat === "grid") { for (let x = 0; x < 400; x += 30) ctx.fillRect(x, 0, 2, 600); for (let y = 0; y < 600; y += 30) ctx.fillRect(0, y, 400, 2); }
+  let pat = b.pat;
+  if (bgCanvas && b.art) {
+    ctx.filter = "saturate(1.4) contrast(1.1)"; ctx.drawImage(bgCanvas, 0, 0); ctx.filter = "none";
+    if (b.fade) { ctx.fillStyle = "rgba(255,255,255,0.45)"; ctx.fillRect(0, 0, 400, 600); }
+    pat = "none";
+  } else { ctx.fillStyle = rgb(b.bg); ctx.fillRect(0, 0, 400, 600); }
+  ctx.fillStyle = rgb(b.fg);
+  if (pat === "stripes") for (let k = -600; k < 400; k += 40) { ctx.beginPath(); ctx.moveTo(k, 0); ctx.lineTo(k + 20, 0); ctx.lineTo(k + 620, 600); ctx.lineTo(k + 600, 600); ctx.fill(); }
+  else if (pat === "dots") { let row = 0; for (let y = 15; y < 600; y += 30, row++) for (let x = row % 2 ? 15 : 0; x < 415; x += 30) { ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 7); ctx.fill(); } }
+  else if (pat === "checker") { for (let y = 0; y < 600; y += 40) for (let x = 0; x < 400; x += 40) if ((x / 40 + y / 40) % 2) ctx.fillRect(x, y, 40, 40); }
+  else if (pat === "grid") { for (let x = 0; x < 400; x += 30) ctx.fillRect(x, 0, 2, 600); for (let y = 0; y < 600; y += 30) ctx.fillRect(0, y, 400, 2); }
   if (b.title) {
     ctx.fillStyle = rgb(b.tc); ctx.fillRect(0, 0, 400, 65); ctx.fillStyle = b.tc === "black" ? "#fff" : "#000"; ctx.fillRect(0, 64, 400, 4);
     ctx.font = "bold 30px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = rgb(ink(b.tc)); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(b.title, 200, 34);
@@ -445,7 +540,11 @@ $("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard
 
 async function onStatus(s) {
   setStatus(s);
-  if (s === "need-image" && lastSent?.id) {
+  if (s === "need-image" && lastSent?.bgimg) {
+    const data = bgBlobs[lastSent.bgimg];
+    if (!data) return toast("Open the board and send it again", 4000);
+    try { await sendBytes({ op: "img", key: "bg:" + lastSent.bgimg, size: data.length }, data); } catch (e) { toast("Art upload failed: " + e.message, 4000); }
+  } else if (s === "need-image" && lastSent?.id) {
     try { await uploadImage(lastSent); } catch (e) { toast("Picture upload failed: " + e.message, 4000); }
   }
 }
@@ -455,7 +554,10 @@ async function uploadImage(job) {   // Pi has no internet: send it the card pict
   const cv = document.createElement("canvas"); const s = 400 / i.width; cv.width = 400; cv.height = Math.round(i.height * s);
   cv.getContext("2d").drawImage(i, 0, 0, cv.width, cv.height);
   const data = new Uint8Array(await (await new Promise(r => cv.toBlob(r, "image/jpeg", 0.9))).arrayBuffer());
-  await writeJSON({ op: "img", id: job.id, face: job.face, size: data.length });
+  await sendBytes({ op: "img", id: job.id, face: job.face, size: data.length }, data);
+}
+async function sendBytes(meta, data) {
+  await writeJSON(meta);
   for (let o = 0; o < data.length; o += 500) {
     await bt.img.writeValueWithResponse(data.slice(o, o + 500));
     setStatus(`sending picture ${Math.round(100 * Math.min(1, (o + 500) / data.length))}%`);
@@ -468,7 +570,12 @@ async function writeJSON(o) {   // 0x02 starts a message; long messages go in 50
 
 $("send").onclick = async () => {
   let job;
-  if (!cur) job = { op: "board", title: ov.title || "", name: (ov.title || "Board") + " board", spots: ov.spots, counters: {}, tags: [], bg: ov.bg, pat: ov.pat, fg: ov.fg, tc: ov.tc };
+  let bgData = null;
+  if (!cur) {
+    job = { op: "board", title: ov.title || "", name: (ov.title || "Board") + " board", spots: ov.spots, counters: {}, tags: [], bg: ov.bg, pat: ov.pat, fg: ov.fg, tc: ov.tc };
+    if (ov.art && !bgCanvas) { toast("Pick the art first (or wait for it to load)"); return; }
+    if (ov.art) { bgData = await bgBytes(); job.bgimg = hash16(bgData); bgBlobs[job.bgimg] = bgData; job.fade = ov.fade; job.art = ov.art; }
+  }
   else {
     const f = faceData();
     job = { op: "show", id: cur.id, face: face ? "back" : "front", name: f.name, counters: ov.counters, tags: ov.tags, spots: ov.spots };
@@ -477,6 +584,7 @@ $("send").onclick = async () => {
   try {
     if (bt) { lastSent = job; await writeJSON(job); toast("Sent over Bluetooth"); }
     else if (wifi) {
+      if (bgData) await fetch(`/api/upload?key=bg:${job.bgimg}`, { method: "POST", body: bgData });
       const r = await fetch("/api/show", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job) });
       if (!r.ok) throw new Error((await r.json()).error || r.status);
       lastSent = job; toast("Sent over Wi-Fi"); pollWifi();

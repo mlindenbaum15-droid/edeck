@@ -309,8 +309,21 @@ def join_wifi(ssid, psk):
         seen = subprocess.run(["nmcli", "-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "yes"], capture_output=True, text=True, timeout=20).stdout.splitlines()
         ssid = next((x for x in seen if x.strip().lower() == ssid.strip().lower()), ssid)
     except Exception: pass
-    cmd = ["nmcli", "--wait", "30", "dev", "wifi", "connect", ssid] + (["password", psk] if psk else [])
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    # Build a fresh profile (a stale one with the same name makes nmcli fail with "property is missing")
+    name = "edeck-" + re.sub(r"[^\w-]", "_", ssid)[:40]
+    for line in subprocess.run(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show"], capture_output=True, text=True).stdout.splitlines():
+        cname, _, ctype = line.rpartition(":")
+        if ctype == "802-11-wireless":
+            got = subprocess.run(["nmcli", "-g", "802-11-wireless.ssid", "con", "show", cname], capture_output=True, text=True).stdout.strip()
+            if cname == name or got == ssid:
+                subprocess.run(["nmcli", "con", "delete", cname], capture_output=True)
+    add = ["nmcli", "con", "add", "type", "wifi", "ifname", "wlan0", "con-name", name, "ssid", ssid,
+           "connection.autoconnect", "yes", "connection.autoconnect-priority", "10"]
+    if psk: add += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk]
+    r = subprocess.run(add, capture_output=True, text=True)
+    if r.returncode == 0:
+        r = subprocess.run(["nmcli", "--wait", "30", "con", "up", name], capture_output=True, text=True)
+        if r.returncode != 0: subprocess.run(["nmcli", "con", "delete", name], capture_output=True)
     log.info("wifi join %s: %s", ssid, "ok" if r.returncode == 0 else r.stderr.strip()[:120])
     set_status("wifi connected" if r.returncode == 0 else "wifi failed: " + (r.stderr.strip().split(":")[-1].strip()[:40] or "error"))
 
@@ -572,7 +585,13 @@ async def run_ble():
     def push(text):
         def _do():
             status_chr.set_value(text.encode()[:60])
-            state_chr.set_value(json.dumps({"status": state["status"], "card": state["card"], "wifi": wifi_list}).encode())
+            nets = [[n["ssid"][:32], n["signal"], int(n["open"]), int(n["now"])] for n in wifi_list]
+            card = (state["card"] or {}).get("name", "")[:40]
+            while True:      # a BLE read tops out at 512 bytes
+                blob = json.dumps({"status": state["status"], "name": card, "nets": nets}).encode()
+                if len(blob) <= 510 or not nets: break
+                nets.pop()
+            state_chr.set_value(blob)
         loop.call_soon_threadsafe(_do)
     listeners.append(push)
     log.info("ble advertising as EDeck")

@@ -245,8 +245,9 @@ async function showNets() {
   try {
     const st = JSON.parse(new TextDecoder().decode(await bt.state.readValue()));
     $("nets").innerHTML = "";
-    if (!st.wifi?.length) { $("nets").textContent = "No networks found. Try again."; return; }
-    for (const n of st.wifi) {
+    const list = (st.nets || []).map(([ssid, signal, open, now]) => ({ ssid, signal, open, now }));
+    if (!list.length) { $("nets").textContent = "No networks found. Try again."; return; }
+    for (const n of list) {
       const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.style.textAlign = "left";
       b.textContent = `${n.now ? "✓ " : ""}${n.ssid}  ${"▂▄▆█".slice(0, Math.max(1, Math.round(n.signal / 25)))}${n.open ? "  (open)" : "  🔒"}`;
       b.onclick = () => {

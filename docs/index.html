@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>EDeck</title>
+<style>
+  :root { --bg:#14161a; --panel:#1e2127; --line:#2c3038; --text:#eef0f3; --muted:#9aa1ad; --accent:#f2b134; --ok:#4cc38a; --bad:#ef6b6b; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font:16px/1.35 system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 12px 8px; border-bottom:1px solid var(--line); }
+  .row { display:flex; gap:8px; align-items:center; }
+  h1 { font-size:18px; margin:0; flex:1; letter-spacing:.5px; }
+  h1 span { color:var(--accent); }
+  .pill { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:999px; padding:6px 12px; font-size:14px; }
+  .pill .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:1px; }
+  .pill.on .dot { background:var(--ok); }
+  .pill.sel { background:var(--accent); color:#1a1406; border-color:var(--accent); }
+  form { margin-top:8px; }
+  input[type=search], input[type=text] { flex:1; min-width:0; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  button { font:inherit; cursor:pointer; }
+  .btn { border-radius:10px; padding:10px 14px; background:var(--panel); color:var(--text); border:1px solid var(--line); }
+  .btn.primary { background:var(--accent); color:#1a1406; border-color:var(--accent); font-weight:600; }
+  .chips { display:flex; gap:6px; overflow-x:auto; margin-top:8px; padding-bottom:2px; scrollbar-width:none; }
+  .chips button { white-space:nowrap; font-size:13px; padding:5px 10px; }
+  #status { font-size:13px; color:var(--muted); margin-top:6px; min-height:17px; }
+  #onnow { display:none; margin-top:8px; width:100%; text-align:left; font-size:14px; }
+  #connect { display:none; margin:12px; padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--panel); text-align:center; }
+  #connect p { margin:0 0 12px; color:var(--muted); font-size:14px; }
+  #connect .btn { font-size:17px; padding:12px 22px; }
+  main { padding:10px; display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:10px; }
+  main img { width:100%; aspect-ratio:488/680; border-radius:4.5%; background:var(--panel); display:block; }
+  #more { height:60px; text-align:center; color:var(--muted); font-size:14px; padding:20px; }
+  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; overflow-y:auto; z-index:10; }
+  #sheet.open { display:block; }
+  .sheetin { max-width:460px; margin:0 auto; padding:14px 14px 40px; display:flex; flex-direction:column; align-items:center; }
+  #cv { width:min(100%, 300px); aspect-ratio:2/3; background:#000; }
+  #name { margin:10px 0 2px; font-weight:600; text-align:center; }
+  #setinfo { color:var(--muted); font-size:13px; margin-bottom:10px; text-align:center; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
+  #send { min-width:180px; font-size:17px; padding:12px 18px; }
+  .box { width:100%; margin-top:14px; border-top:1px solid var(--line); padding-top:12px; }
+  .box h3 { margin:0 0 8px; font-size:14px; color:var(--muted); font-weight:500; }
+  .ctr { display:flex; align-items:center; gap:8px; margin:6px 0; }
+  .ctr span.l { flex:1; }
+  .ctr button { width:40px; height:40px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:20px; }
+  .ctr b { min-width:28px; text-align:center; }
+  .tags { display:flex; flex-wrap:wrap; gap:6px; }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:10px; font-size:14px; display:none; z-index:20; max-width:90vw; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>E<span>Deck</span></h1>
+    <button id="bt" class="pill" type="button"><span class="dot"></span><span id="btlabel">Connect</span></button>
+  </div>
+  <button id="onnow" class="pill" type="button"></button>
+  <form id="f" class="row">
+    <input id="q" type="search" placeholder="Search cards (Scryfall syntax works)" autocomplete="off" enterkeyhint="search">
+    <button class="btn" type="button" id="rand" title="Random card">🎲</button>
+  </form>
+  <div class="chips" id="chips"></div>
+  <div id="status"></div>
+</header>
+<div id="connect">
+  <p>Turn on Bluetooth, then connect to your EDeck card.</p>
+  <button class="btn primary" type="button" id="connectbig">Connect to EDeck</button>
+</div>
+<main id="grid"></main>
+<div id="more"></div>
+
+<div id="sheet"><div class="sheetin">
+  <canvas id="cv" width="400" height="600"></canvas>
+  <div id="name"></div>
+  <div id="setinfo"></div>
+  <div class="actions">
+    <button class="btn" id="flip" type="button" hidden>Flip</button>
+    <button class="btn" id="prev" type="button">E-paper colors</button>
+    <button class="btn primary" id="send" type="button">Send to EDeck</button>
+    <button class="btn" id="close" type="button">Close</button>
+  </div>
+  <div class="box">
+    <h3>Counters</h3>
+    <div id="ctrs"></div>
+  </div>
+  <div class="box">
+    <h3>Tags</h3>
+    <div class="tags" id="tags"></div>
+    <form id="tagf" class="row" style="margin-top:8px"><input id="tagin" type="text" maxlength="16" placeholder="Custom tag"><button class="btn">Add</button></form>
+  </div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const BASE = "-6b1c-4c6a-9d2e-3f1a8c0e7d01";
+const SVC = "e5de0001" + BASE, CMD = "e5de0002" + BASE, STATUS = "e5de0003" + BASE, IMG = "e5de0004" + BASE;
+const API = "https://api.scryfall.com";
+const $ = id => document.getElementById(id);
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+// ---------- search + infinite scroll ----------
+const CHIPS = [
+  ["Popular commanders", "is:commander order:edhrec"], ["Full art", "is:full"], ["Showcase", "frame:showcase"],
+  ["Borderless", "border:borderless"], ["Tokens", "t:token"], ["Planeswalkers", "t:planeswalker"],
+  ["Dragons", "t:dragon"], ["Basic lands", "t:basic unique:art"],
+];
+let next = null, loading = false, cards = [];
+CHIPS.forEach(([label, q]) => {
+  const b = document.createElement("button"); b.className = "pill"; b.textContent = label;
+  b.onclick = () => { $("q").value = q; search(q); }; $("chips").append(b);
+});
+function img(c, face = 0, size = "normal") { return c.image_uris ? c.image_uris[size] : c.card_faces?.[face]?.image_uris?.[size]; }
+async function search(q) {
+  $("grid").innerHTML = ""; cards = []; next = null;
+  const params = new URLSearchParams({ q }); if (!q.includes("order:")) params.set("order", "edhrec");
+  await load(`${API}/cards/search?${params}`);
+}
+async function load(url) {
+  if (loading) return; loading = true; $("more").textContent = "Loading…";
+  try {
+    const d = await (await fetch(url)).json();
+    if (d.object === "error") { $("more").textContent = d.details; next = null; return; }
+    for (const c of d.data) {
+      const src = img(c, 0, "normal"); if (!src) continue;
+      const i = document.createElement("img"); i.loading = "lazy"; i.src = src; i.alt = c.name;
+      const idx = cards.push(c) - 1; i.onclick = () => openCard(cards[idx]);
+      $("grid").append(i);
+    }
+    next = d.has_more ? d.next_page : null;
+    $("more").textContent = next ? "" : `${cards.length} cards`;
+  } catch (e) { $("more").textContent = "Search failed: " + e.message; }
+  finally { loading = false; }
+}
+new IntersectionObserver(es => { if (es[0].isIntersecting && next) load(next); }, { rootMargin: "800px" }).observe($("more"));
+$("f").onsubmit = e => { e.preventDefault(); $("q").blur(); search($("q").value.trim() || "is:commander"); };
+$("rand").onclick = async () => openCard(await (await fetch(`${API}/cards/random?q=has:image`)).json());
+
+// ---------- card sheet: counters, tags, preview ----------
+const COUNTERS = ["+1/+1", "-1/-1", "Loyalty", "Charge", "Shield"];
+const TAGS = ["Tapped", "Stun", "Flying", "Trample", "Haste", "Deathtouch", "Lifelink", "Vigilance", "First strike", "Hexproof", "Indestructible", "Menace", "Summoning sick"];
+let cur = null, face = 0, epaper = false, ov = { counters: {}, tags: [] }, cardImg = null;
+
+function openCard(c, keep) {
+  cur = c; face = keep?.face === "back" ? 1 : 0; epaper = false;
+  ov = keep ? { counters: { ...keep.counters }, tags: [...keep.tags] } : { counters: {}, tags: [] };
+  if (!keep && c.type_line?.includes("Planeswalker") && c.loyalty) ov.counters.Loyalty = +c.loyalty || 0;
+  $("flip").hidden = !(c.card_faces && !c.image_uris);
+  $("sheet").classList.add("open"); $("sheet").scrollTop = 0;
+  loadImage(); renderControls();
+}
+function faceData() { return cur.card_faces && !cur.image_uris ? { ...cur, ...cur.card_faces[face] } : cur; }
+function loadImage() {
+  cardImg = null; draw();
+  const i = new Image(); i.crossOrigin = "anonymous";
+  i.onload = () => { if (i.src === img(cur, face, "large")) { cardImg = i; draw(); } };
+  i.src = img(cur, face, "large");
+  const f = faceData();
+  $("name").textContent = f.name;
+  $("setinfo").textContent = `${cur.set_name} · #${cur.collector_number}` + (f.artist ? ` · ${f.artist}` : "");
+}
+function ptString() {
+  const f = faceData(), p = +f.power, t = +f.toughness;
+  const d = (ov.counters["+1/+1"] || 0) - (ov.counters["-1/-1"] || 0);
+  if (!d || isNaN(p) || isNaN(t) || f.power === "" ) return null;
+  return `${p + d}/${t + d}`;
+}
+function renderControls() {
+  $("ctrs").innerHTML = "";
+  for (const name of COUNTERS) {
+    const r = document.createElement("div"); r.className = "ctr";
+    r.innerHTML = `<span class="l">${name}</span><button type="button">−</button><b>${ov.counters[name] || 0}</b><button type="button">+</button>`;
+    const [minus, plus] = r.querySelectorAll("button");
+    minus.onclick = () => bump(name, -1); plus.onclick = () => bump(name, 1);
+    $("ctrs").append(r);
+  }
+  $("tags").innerHTML = "";
+  for (const t of [...TAGS, ...ov.tags.filter(t => !TAGS.includes(t))]) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "pill" + (ov.tags.includes(t) ? " sel" : "");
+    b.textContent = t; b.onclick = () => { ov.tags = ov.tags.includes(t) ? ov.tags.filter(x => x !== t) : [...ov.tags, t]; renderControls(); draw(); };
+    $("tags").append(b);
+  }
+  $("prev").textContent = epaper ? "Real colors" : "E-paper colors";
+}
+function bump(name, d) { const n = Math.max(0, (ov.counters[name] || 0) + d); if (n) ov.counters[name] = n; else delete ov.counters[name]; renderControls(); draw(); }
+$("tagf").onsubmit = e => { e.preventDefault(); const t = $("tagin").value.trim(); if (t && !ov.tags.includes(t)) ov.tags.push(t); $("tagin").value = ""; renderControls(); draw(); };
+$("flip").onclick = () => { face = 1 - face; loadImage(); };
+$("prev").onclick = () => { epaper = !epaper; renderControls(); draw(); };
+$("close").onclick = () => $("sheet").classList.remove("open");
+
+// Same layout as draw_badges() in edeck_server.py
+const PAL = { black: [0,0,0], white: [255,255,255], yellow: [255,255,0], red: [255,0,0], blue: [0,0,255], green: [0,255,0] };
+const CSTYLE = { "+1/+1": ["green", "black"], "-1/-1": ["red", "white"], "Loyalty": ["black", "white"] };
+const TSTYLE = { "Stun": ["yellow", "black"], "Tapped": ["red", "white"] };
+const rgb = n => `rgb(${PAL[n].join()})`;
+function counterLabel(n, v) { return n === "+1/+1" ? `+${v}/+${v}` : n === "-1/-1" ? `-${v}/-${v}` : `${n} ${v}`; }
+function pillC(ctx, text, x, y, fill, color, right) {
+  ctx.font = "bold 20px 'DejaVu Sans', Verdana, sans-serif";
+  const w = Math.round(ctx.measureText(text).width) + 24, x0 = right ? x - w : x;
+  ctx.beginPath(); ctx.roundRect(x0, y, w, 34, 17); ctx.fillStyle = rgb(fill); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = fill === "black" ? "#fff" : "#000"; ctx.stroke();
+  ctx.fillStyle = rgb(color); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(text, x0 + w / 2, y + 18);
+}
+function badges(ctx, o) {
+  let y = 88;
+  for (const [n, v] of Object.entries(o.counters)) { if (!v) continue; const [f, c] = CSTYLE[n] || ["blue", "white"]; pillC(ctx, counterLabel(n, v), 10, y, f, c); y += 40; }
+  y = 88;
+  for (const t of o.tags) { const [f, c] = TSTYLE[t] || ["blue", "white"]; pillC(ctx, t.slice(0, 16), 390, y, f, c, true); y += 40; }
+  if (o.pt) {
+    ctx.beginPath(); ctx.roundRect(300, 506, 92, 46, 8); ctx.fillStyle = rgb("yellow"); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = "#000"; ctx.stroke();
+    ctx.font = "bold 28px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillStyle = "#000"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(o.pt, 346, 530);
+  }
+}
+function draw() {
+  const ctx = $("cv").getContext("2d"); ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 600);
+  if (!cardImg) return;
+  const s = Math.min(400 / cardImg.width, 600 / cardImg.height), w = cardImg.width * s, h = cardImg.height * s;
+  ctx.filter = "saturate(1.4) contrast(1.1)"; ctx.drawImage(cardImg, (400 - w) / 2, (600 - h) / 2, w, h); ctx.filter = "none";
+  badges(ctx, { ...ov, pt: ptString() });
+  if (epaper) dither(ctx);
+}
+function dither(ctx) {   // Floyd-Steinberg to the panel's 6 colors
+  const d = ctx.getImageData(0, 0, 400, 600), p = d.data, cols = Object.values(PAL), e = new Float32Array(400 * 600 * 3);
+  for (let i = 0; i < 400 * 600; i++) for (let k = 0; k < 3; k++) e[i * 3 + k] = p[i * 4 + k];
+  for (let y = 0; y < 600; y++) for (let x = 0; x < 400; x++) {
+    const i = y * 400 + x, o = [e[i*3], e[i*3+1], e[i*3+2]];
+    let best = cols[0], bd = 1e9;
+    for (const c of cols) { const dd = (o[0]-c[0])**2 + (o[1]-c[1])**2 + (o[2]-c[2])**2; if (dd < bd) { bd = dd; best = c; } }
+    for (let k = 0; k < 3; k++) {
+      p[i*4+k] = best[k]; const er = o[k] - best[k];
+      if (x < 399) e[(i+1)*3+k] += er * 7/16;
+      if (y < 599) { if (x > 0) e[(i+399)*3+k] += er * 3/16; e[(i+400)*3+k] += er * 5/16; if (x < 399) e[(i+401)*3+k] += er / 16; }
+    }
+  }
+  ctx.putImageData(d, 0, 0);
+}
+
+// ---------- connection: Bluetooth (main) or Wi-Fi when this page is served by the Pi ----------
+let bt = null, dev = null, wifi = false;
+function toast(t, ms = 2500) { const el = $("toast"); el.textContent = t; el.style.display = "block"; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = "none", ms); }
+const NICE = { ready: "ready", queued: "got it", loading: "loading card", "need-image": "sending picture…", receiving: "receiving picture", drawing: "drawing (about 25 s)", done: "done" };
+function setStatus(t) { $("status").textContent = t ? "EDeck: " + (NICE[t] || t) : ""; }
+function connUI() {
+  const on = !!bt;
+  $("bt").classList.toggle("on", on || wifi);
+  $("btlabel").textContent = on ? "Connected" : wifi ? "Wi-Fi" : "Connect";
+  $("connect").style.display = on || wifi ? "none" : "block";
+}
+async function checkWifi() {
+  if (location.protocol !== "http:") return;
+  try { const s = await (await fetch("/api/status")).json(); wifi = true; setStatus(s.status); } catch {}
+  connUI();
+}
+
+async function connect() {
+  if (dev?.gatt.connected) { dev.gatt.disconnect(); return; }
+  if (!navigator.bluetooth) { toast("This browser can't use Bluetooth. Use Chrome on Android.", 5000); return; }
+  try {
+    $("btlabel").textContent = "Connecting…";
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: "EDeck" }], optionalServices: [SVC] });
+    dev.addEventListener("gattserverdisconnected", () => { bt = null; connUI(); toast("EDeck disconnected"); });
+    const svc = await (await dev.gatt.connect()).getPrimaryService(SVC);
+    bt = { cmd: await svc.getCharacteristic(CMD), img: await svc.getCharacteristic(IMG) };
+    const st = await svc.getCharacteristic(STATUS);
+    await st.startNotifications();
+    st.addEventListener("characteristicvaluechanged", e => onStatus(new TextDecoder().decode(e.target.value)));
+    setStatus(new TextDecoder().decode(await st.readValue()));
+    toast("Connected to EDeck");
+  } catch (e) { if (e.name !== "NotFoundError") toast("Bluetooth: " + e.message, 4000); }
+  connUI();
+}
+$("bt").onclick = connect; $("connectbig").onclick = connect;
+
+let lastSent = store.get("onnow", null);
+function showOnNow() {
+  if (!lastSent) return;
+  const bits = [lastSent.name, ...Object.entries(lastSent.counters).map(([n, v]) => counterLabel(n, v)), ...lastSent.tags];
+  $("onnow").textContent = "On EDeck: " + bits.join(" · ") + "  ✎"; $("onnow").style.display = "block";
+}
+$("onnow").onclick = async () => { const c = await (await fetch(`${API}/cards/${lastSent.id}`)).json(); openCard(c, lastSent); };
+
+async function onStatus(s) {
+  setStatus(s);
+  if (s === "need-image" && lastSent) {
+    try { await uploadImage(lastSent); } catch (e) { toast("Picture upload failed: " + e.message, 4000); }
+  }
+}
+async function uploadImage(job) {   // Pi has no internet: send it the card picture
+  const c = await (await fetch(`${API}/cards/${job.id}`)).json();
+  const i = new Image(); i.crossOrigin = "anonymous"; i.src = img(c, job.face === "back" ? 1 : 0, "large"); await i.decode();
+  const cv = document.createElement("canvas"); const s = 400 / i.width; cv.width = 400; cv.height = Math.round(i.height * s);
+  cv.getContext("2d").drawImage(i, 0, 0, cv.width, cv.height);
+  const data = new Uint8Array(await (await new Promise(r => cv.toBlob(r, "image/jpeg", 0.9))).arrayBuffer());
+  await writeJSON({ op: "img", id: job.id, face: job.face, size: data.length });
+  for (let o = 0; o < data.length; o += 500) {
+    await bt.img.writeValueWithResponse(data.slice(o, o + 500));
+    setStatus(`sending picture ${Math.round(100 * Math.min(1, (o + 500) / data.length))}%`);
+  }
+}
+function writeJSON(o) { return bt.cmd.writeValueWithResponse(new TextEncoder().encode(JSON.stringify(o))); }
+
+$("send").onclick = async () => {
+  const f = faceData();
+  const job = { op: "show", id: cur.id, face: face ? "back" : "front", name: f.name, counters: ov.counters, tags: ov.tags };
+  const pt = ptString(); if (pt) job.pt = pt;
+  try {
+    if (bt) { lastSent = job; await writeJSON(job); toast("Sent over Bluetooth"); }
+    else if (wifi) {
+      const r = await fetch("/api/show", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job) });
+      if (!r.ok) throw new Error((await r.json()).error || r.status);
+      lastSent = job; toast("Sent over Wi-Fi"); pollWifi();
+    } else { toast("Connect to EDeck first"); return; }
+    store.set("onnow", lastSent); showOnNow();
+    $("sheet").classList.remove("open");
+  } catch (e) { toast("Send failed: " + e.message, 4000); }
+};
+let pollT = null;
+async function pollWifi() {
+  clearTimeout(pollT);
+  try { const s = await (await fetch("/api/status")).json(); setStatus(s.status); if (!["done", "ready"].includes(s.status) && !s.status.startsWith("error")) pollT = setTimeout(pollWifi, 1500); } catch {}
+}
+
+connUI(); checkWifi(); showOnNow();
+search("is:commander order:edhrec");
+</script>
+</body>
+</html>

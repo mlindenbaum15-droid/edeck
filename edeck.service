@@ -1,0 +1,14 @@
+[Unit]
+Description=EDeck card server (Bluetooth + Wi-Fi)
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+ExecStart=/opt/edeck/venv/bin/python /opt/edeck/edeck_server.py
+WorkingDirectory=/opt/edeck
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

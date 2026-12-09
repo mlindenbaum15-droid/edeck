@@ -165,7 +165,7 @@
   <form id="deckf"><textarea id="deck" rows="6" style="width:100%;font:15px system-ui;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px"></textarea>
     <button class="btn primary" style="margin-top:6px">Save to the Pi</button></form>
   <h3 style="margin:18px 0 4px">Talk to the Pi</h3>
-  <p class="vsmall">Same as pressing the Pi's button: the Pi listens on its own microphone.</p>
+  <p class="vsmall">Same as tapping the Pi's button: tap once to start, talk, tap again to stop. The Pi's red light is on while it records.</p>
   <button class="btn" id="pilisten" type="button">🎙 Pi, listen</button>
   <div style="margin-top:18px"><button class="btn" id="piclose" type="button">Close</button></div>
 </div></div>
@@ -260,7 +260,7 @@ async function showNets() {
 }
 $("wifif").onsubmit = e => { e.preventDefault(); if ($("ssid").value.trim()) piCmd({ op: "wifi", ssid: $("ssid").value.trim(), psk: $("psk").value }, "Sent. Watch the status line."); };
 $("deckf").onsubmit = e => { e.preventDefault(); const names = $("deck").value.split("\n").map(x => x.trim()).filter(x => x && !/^(deck|sideboard|commander|companion)$/i.test(x)); if (names.length) piCmd({ op: "cache", names }, `Saving ${names.length} cards on the Pi…`); };
-$("pilisten").onclick = () => { $("pi").classList.remove("open"); piCmd({ op: "listen" }, "Talk to the Pi now"); };
+$("pilisten").onclick = () => piCmd({ op: "listen" }, "Tapped the Pi's button");
 
 // ---------- "Make a card": say (or type) what you want, get a ready-to-send preview ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -299,15 +299,32 @@ function parseExtra(part, out) {
   else if (/\bd(4|6|8|10|12)\b/.test(p)) kind = /\b(mini|small|little|tiny)\b/.test(p) ? "d6s" : "d6";
   else if (/\b(bead|beads|pip|marker|glass)\b/.test(p)) kind = "pip";
   else if (/\b(die|dice|counters?)\b/.test(p)) kind = /\b(mini|small|little|tiny)\b/.test(p) ? "d6s" : "d6";
-  const label = p.replace(/\b(d\d+|a|an|the|one|two|three|some|with|for|of|to|track|tracking|die|dice|counters?|spot|box|space|mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please)\b/g, " ")
-                 .replace(/\s+/g, " ").trim();
+  // a color for the spot ("purple ... counter"); the screen has 6 colors, so purple -> blue, orange -> red, ...
+  let saidColor = null;
+  for (const [w, c] of Object.entries(COLOR_WORDS)) { const re = new RegExp(`\\b${w}\\b`); if (re.test(p)) { saidColor = c; p = p.replace(re, " "); break; } }
+  p = p.replace(/\b(checker(ed|board)?|plaid|striped|stripes|dotted|polka dot|patterned)\b/g, " ");
+  // "labeled as stun counters" / "called poison": the label is what follows
+  const m = p.match(/\b(?:label(?:l?ed)?|called|named|that says|saying|reading)\s+(?:as\s+|it\s+)?(.+)$/);
+  const label = (m ? m[1] : p).replace(/\b(d\d+|a|an|the|one|two|three|some|with|for|of|to|track|tracking|die|dice|counters?|spot|box|space|mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please|labeled|labelled|as)\b/g, " ")
+                 .replace(/[.!?]/g, "").replace(/\s+/g, " ").trim();
   if (kind) {
     const L = label.includes("/") ? label : titleCase(label);
-    out.spots.push({ kind, label: L.slice(0, 20), color: (LABEL_COLOR.find(([re]) => re.test(L)) || [0, "black"])[1] });
+    out.spots.push({ kind, label: L.slice(0, 20), color: saidColor || (LABEL_COLOR.find(([re]) => re.test(L)) || [0, "black"])[1] });
   } else if (label) {
     const tag = TAGS.find(t => t.toLowerCase() === label) || titleCase(label).slice(0, 16);
     out.tags.push(tag);
   }
+}
+const COLOR_WORDS = { red: "red", blue: "blue", green: "green", yellow: "yellow", black: "black", white: "white", purple: "blue", violet: "blue", navy: "blue",
+  teal: "green", orange: "red", pink: "red", gold: "yellow", golden: "yellow", gray: "white", grey: "white", silver: "white" };
+let allNames = null;
+const bigrams = t => { const g = new Map(); t = " " + t.toLowerCase().replace(/[^a-z0-9 ]/g, "") + " "; for (let i = 0; i < t.length - 1; i++) { const k = t.slice(i, i + 2); g.set(k, (g.get(k) || 0) + 1); } return g; };
+function dice(a, b) { let n = 0, ta = 0, tb = 0; for (const v of a.values()) ta += v; for (const v of b.values()) tb += v; for (const [k, v] of a) n += Math.min(v, b.get(k) || 0); return 2 * n / (ta + tb || 1); }
+async function closestName(name) {
+  try { allNames ??= (await (await fetch(`${API}/catalog/card-names`)).json()).data; } catch { return null; }
+  const q = bigrams(name); let best = null, score = 0.55;
+  for (const n of allNames) { const sc = dice(q, bigrams(n)); if (sc > score) { score = sc; best = n; } }
+  return best;
 }
 const CARD_SLOTS = [[110, 205], [290, 205], [110, 430], [290, 430], [200, 310], [200, 520]];
 const BOARD_SLOTS = [[110, 160], [290, 160], [110, 330], [290, 330], [110, 500], [290, 500]];
@@ -317,7 +334,9 @@ async function makeFromText(text) {
   if (isBack) text = text.replace(BACK, " ").replace(/\s+/g, " ");
   const lower = text.toLowerCase();
   // label boards: "commander damage board", "player mat for Sarah", "counter tray"
-  const tpl = BOARDS.find(b => lower.includes(b.name.toLowerCase().replace(/ \(.*\)/, "")) || (lower.includes("board") && lower.includes(b.title.toLowerCase())));
+  // a label board only when asked for one: "commander damage board", "player mat for Sarah", "counter tray"
+  const isBoard = /\b(board|tray|mat)\b/.test(lower);
+  const tpl = !isBoard ? null : BOARDS.find(b => lower.includes(b.name.toLowerCase().replace(/ \(.*\)/, "").replace(/ board$/, "")));
   const parts = text.trim().split(/\s*(?:,|\bwith\b|\band\b|\balso\b|\bplus\b(?! ?(one|1)))\s*/i).filter(x => x && !/^(one|1)$/i.test(x));
   const out = { face: isBack ? "back" : "front", spots: [], tags: [] };
   let name = (parts.shift() || "").replace(/^\s*(i want|i need|give me|make me|make|show me|show|put up|let me have|can i get|i'?d like)\s+/i, "").replace(/^((a|an|the|of)\s+)+/i, "").trim();
@@ -342,6 +361,10 @@ async function makeFromText(text) {
         const d = await (await fetch(`${API}/cards/search?` + new URLSearchParams({ q, order: "released", dir: "desc" }))).json();
         if (d.object === "list" && d.data.length) { c = d.data[0]; break; }
       }
+    }
+    if (!c && !isToken) {   // speech mangles names ("Cranko mob boss"): closest real card name
+      const best = await closestName(name);
+      if (best) { const r = await fetch(`${API}/cards/named?` + new URLSearchParams({ exact: best })); if (r.ok) c = await r.json(); }
     }
     if (!c) { $("vtext").textContent = `Couldn't find a card called “${name}”. Try again.`; return; }
     out.spots.forEach((sp, i) => { const [x, y] = CARD_SLOTS[i % CARD_SLOTS.length]; Object.assign(sp, { x, y }); });

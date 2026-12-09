@@ -364,8 +364,8 @@ def handle_cmd(msg):
         if not voice: raise ValueError("voice not running")
         names = [str(n)[:80] for n in (msg.get("names") or [])][:250]
         threading.Thread(target=voice.cache_deck, args=(names,), daemon=True).start()
-    elif op == "listen":
-        if voice: threading.Thread(target=voice.handle_press, daemon=True).start()
+    elif op == "listen":          # same as a tap of the Pi's button: start, or stop if already recording
+        if voice: voice.on_button(True, "phone")
     elif op == "img":
         size = int(msg["size"])
         if not 0 < size <= 2_000_000: raise ValueError("bad size")

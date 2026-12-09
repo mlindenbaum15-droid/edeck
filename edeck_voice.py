@@ -21,6 +21,8 @@ class Voice:
     def __init__(self, server):
         self.s = server               # the edeck_server module (submit, set_status, CACHE, ...)
         self.busy = threading.Lock()
+        self.recording, self.stop_rec = threading.Event(), threading.Event()
+        self.pressed_at = self.rec_started = 0.0
         self.model = None
         self.index_path = os.path.join(server.CACHE, "index.json")      # card name -> scryfall id we have pictures of
         self.names_path = os.path.join(server.CACHE, "card-names.json")  # every card name, for offline matching
@@ -88,12 +90,29 @@ class Voice:
             for d in r:
                 try:
                     for ev in d.read():
-                        if ev.type == ecodes.EV_KEY and ev.value == 1 and time.time() - last_press > 1.5:
-                            last_press = time.time()
-                            log.info("button %s on %s", ev.code, d.name)
-                            threading.Thread(target=self.handle_press, daemon=True).start()
+                        if ev.type != ecodes.EV_KEY or ev.value == 2: continue
+                        self.on_button(ev.value == 1, d.name)
                 except OSError:                      # unplugged
                     devs.pop(d.path, None)
+
+    # Button rules (exact control, no guessing when you're done):
+    #   tap = start recording, tap again = stop.
+    #   hold = record while held, stop on release (push-to-talk; best on a USB button,
+    #          since holding the Pi's own power button for ~5 s forces it off).
+    def on_button(self, down, name):
+        now = time.time()
+        if down:
+            if self.recording.is_set():                  # second tap: stop
+                if now - self.rec_started > 0.4: self.stop_rec.set()
+                return
+            if self.busy.locked(): return                # still drawing the last one
+            log.info("button down on %s", name)
+            self.pressed_at = now
+            threading.Thread(target=self.handle_press, daemon=True).start()
+        else:
+            if self.recording.is_set() and now - self.pressed_at > 0.7:   # held: push-to-talk release
+                log.info("button released after %.1fs", now - self.pressed_at)
+                self.stop_rec.set()
 
     # ---------- feedback ----------
     # LEDs (Matt: like a camcorder): red on only while recording. Everything else dark.
@@ -141,31 +160,23 @@ class Voice:
         m = re.search(r"card (\d+):", out)
         return f"plughw:{m.group(1)},0" if m else None
 
-    def record(self, max_s=8.0, wait_s=4.0, silence_s=1.2):
+    def record(self, max_s=30.0):
+        """Record until the button says stop (tap again, or let go after holding), 30 s at most."""
         dev = self._mic()
         if not dev: raise RuntimeError("no microphone plugged in")
         p = subprocess.Popen(["arecord", "-q", "-D", dev, "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"], stdout=subprocess.PIPE)
-        chunk, frames, started, quiet, t0 = 1600, [], False, 0.0, time.time()
-        noise = None
+        frames, t0 = [], time.time()
+        self.stop_rec.clear(); self.rec_started = t0; self.recording.set()
         try:
-            while time.time() - t0 < max_s:
-                data = p.stdout.read(chunk * 2)
+            while time.time() - t0 < max_s and not self.stop_rec.is_set():
+                data = p.stdout.read(1600 * 2)            # 0.1 s
                 if not data: break
-                a = np.frombuffer(data, np.int16).astype(np.float32) / 32768
-                frames.append(a)
-                rms = float(np.sqrt(np.mean(a * a)) + 1e-6)
-                if noise is None: noise = rms
-                loud = rms > max(0.012, noise * 3)
-                if not started:
-                    noise = 0.9 * noise + 0.1 * rms if not loud else noise
-                    if loud: started = True
-                    elif time.time() - t0 > wait_s: break
-                else:
-                    quiet = 0 if loud else quiet + 0.1
-                    if quiet >= silence_s: break
+                frames.append(np.frombuffer(data, np.int16).astype(np.float32) / 32768)
         finally:
-            p.terminate()
-        return np.concatenate(frames) if frames and started else None
+            self.recording.clear(); p.terminate()
+        if not frames: return None
+        audio = np.concatenate(frames)
+        return audio if float(np.sqrt(np.mean(audio * audio))) > 0.003 else None    # silence: nothing said
 
     def transcribe(self, audio):
         for _ in range(180):
@@ -211,6 +222,9 @@ class Voice:
     LABEL_COLOR = [(r"\+1/\+1", "green"), (r"-1/-1", "red"), (r"stun", "yellow"), (r"poison", "black"), (r"shield", "blue"),
                    (r"loyal", "black"), (r"life", "red"), (r"energy", "yellow"), (r"experience", "blue"), (r"charge", "blue"),
                    (r"time|age|fade", "white"), (r"oil", "black")]
+    COLOR_WORDS = {"red": "red", "blue": "blue", "green": "green", "yellow": "yellow", "black": "black", "white": "white",
+                   "purple": "blue", "violet": "blue", "navy": "blue", "teal": "green", "orange": "red", "pink": "red",
+                   "gold": "yellow", "golden": "yellow", "gray": "white", "grey": "white", "silver": "white"}
     CARD_SLOTS = [(110, 205), (290, 205), (110, 430), (290, 430), (200, 310), (200, 520)]
     BOARDS = {"counter tray": "Counter tray", "commander damage": "Commander damage", "mana pool": "Mana pool",
               "player mat": "Player mat", "life": "Life (2 dice)"}
@@ -230,12 +244,20 @@ class Voice:
             kind = "d6s" if re.search(r"\b(mini|small|little|tiny)\b", p) else "d6"
         elif re.search(r"\b(bead|beads|pip|marker|glass)\b", p): kind = "pip"
         else: kind = None
+        # a color for the spot: "purple ... counter" (the screen has 6 colors, so purple -> blue, orange -> red, ...)
+        said_color = None
+        for word, c in self.COLOR_WORDS.items():
+            if re.search(rf"\b{word}\b", p): said_color = c; p = re.sub(rf"\b{word}\b", " ", p); break
+        p = re.sub(r"\b(checker(ed|board)?|plaid|striped|stripes|dotted|polka dot|patterned)\b", " ", p)
+        # "labeled as stun counters" / "called poison" / "that says energy": the label is what follows
+        m = re.search(r"\b(?:label(?:l?ed)?|called|named|that says|saying|reading)\s+(?:as\s+|it\s+)?(.+)$", p)
+        rest = m.group(1) if m else p
         label = re.sub(r"\b(d\d+|a|an|the|one|two|three|some|with|for|of|to|track|tracking|die|dice|counters?|spot|box|space|"
-                       r"mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please)\b", " ", p)
+                       r"mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please|labeled|labelled|as)\b", " ", rest)
         label = re.sub(r"[.!?]", "", re.sub(r"\s+", " ", label)).strip()
         if kind:
             L = label if "/" in label else label.title()
-            color = next((c for rx, c in self.LABEL_COLOR if re.search(rx, L, re.I)), "black")
+            color = said_color or next((c for rx, c in self.LABEL_COLOR if re.search(rx, L, re.I)), "black")
             out["spots"].append({"kind": kind, "label": L[:20], "color": color})
         elif label:
             out["tags"].append(next((t for t in self.TAGS if t.lower() == label), label.title()[:16]))
@@ -245,7 +267,7 @@ class Voice:
         is_back = bool(back.search(text)); text = back.sub(" ", text)
         low = text.lower()
         for key, name in self.BOARDS.items():
-            if key in low and ("board" in low or key != "life"):
+            if key in low and re.search(r"\b(board|tray|mat)\b", low):
                 who = re.search(r"\bfor ([a-z][\w' ]{0,20})$", text.strip(" ."), re.I)
                 return ({"op": "board", "board_template": name, "title": who.group(1).title() if who else name,
                          **self._board_template(name)}, f"{name} board")

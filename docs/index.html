@@ -814,6 +814,8 @@ $("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard
 async function onStatus(s) {
   setStatus(s);
   if (s === "wifi list ready") showNets();
+  if (s === "new screen") { toast("New screen plugged in. Tell it which card to show.", 6000); lastSent = null; store.set("onnow", null); $("onnow").style.display = "none"; }
+  else if (s === "no screen") toast("Screen unplugged", 4000);
   if (s === "ai ready") toast("✅ The Pi understands plain speech now", 6000);
   else if (s.startsWith("ai key failed")) toast("❌ " + s, 8000);
   if (s === "wifi connected") toast("✅ The Pi is on Wi-Fi", 6000);

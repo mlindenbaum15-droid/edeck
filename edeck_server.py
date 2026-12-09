@@ -306,8 +306,51 @@ def get_bg(h):
         img = img.resize((W, H), Image.LANCZOS)
     return img
 
+# ---------- the panel ----------
+panel = {"epd": None, "drawing": threading.Event(), "present": True}
+
+def get_epd():
+    if panel["epd"] is None:
+        sys.path.append(LIB)
+        from waveshare_epd import epd4in0e
+        epd = epd4in0e.EPD()
+        def busy_wait(self=epd, cfg=epd4in0e.epdconfig):   # driver waits forever if the panel never answers
+            t = time.time()
+            while cfg.digital_read(self.busy_pin) == 0:
+                if time.time() - t > 60:
+                    raise RuntimeError("screen not responding")
+                cfg.delay_ms(5)
+            cfg.delay_ms(200)
+        epd.ReadBusyH = busy_wait
+        panel["epd"], panel["cfg"] = epd, epd4in0e.epdconfig
+    return panel["epd"]
+
+def watch_panel():
+    """Notice when the screen is unplugged or swapped (tested 2026-12-09).
+    While the panel is powered off, its BUSY line reads 1 when a screen is connected and 0
+    (the Pi's pull-down) when the ribbon is unplugged. A new screen = forget the card."""
+    if FAKE: return
+    get_epd()
+    streak, last = 0, True
+    while True:
+        time.sleep(0.5)
+        if panel["drawing"].is_set():
+            streak = 0; continue
+        now = panel["cfg"].digital_read(panel["epd"].busy_pin) == 1
+        streak = streak + 1 if now != last else 0
+        if streak >= 3:                                      # 1.5 s of the same reading
+            last, streak = now, 0
+            panel["present"] = now
+            if not now:
+                log.info("screen unplugged")
+                state["card"] = None                         # like ending a chat
+                set_status("no screen")
+            else:
+                log.info("screen plugged in (new card, nothing remembered)")
+                state["card"] = None
+                set_status("new screen")
+
 def worker():
-    epd = None
     while True:
         job = jobs.get()
         while not jobs.empty():
@@ -318,25 +361,20 @@ def worker():
                 img = draw_spots(board(job), job["spots"])
             else:
                 img = draw_spots(draw_badges(fit(get_card(job["id"], job["face"])), job), job["spots"])
+            if not FAKE and not panel["present"]:
+                raise RuntimeError("no screen plugged in")
             set_status("drawing", job)
             if FAKE:
                 six_color(img).save(os.path.join(CACHE, "last.png")); time.sleep(2)
             else:
-                if epd is None:
-                    sys.path.append(LIB)
-                    from waveshare_epd import epd4in0e
-                    epd = epd4in0e.EPD()
-                    def busy_wait(self=epd, cfg=epd4in0e.epdconfig):   # driver waits forever if the panel never answers
-                        t = time.time()
-                        while cfg.digital_read(self.busy_pin) == 0:
-                            if time.time() - t > 60:
-                                raise RuntimeError("screen not responding")
-                            cfg.delay_ms(5)
-                        cfg.delay_ms(200)
-                    epd.ReadBusyH = busy_wait
-                epd.init()
-                epd.display(epd.getbuffer(img))
-                epd.sleep()
+                epd = get_epd()
+                panel["drawing"].set()
+                try:
+                    epd.init()
+                    epd.display(epd.getbuffer(img))
+                    epd.sleep()
+                finally:
+                    time.sleep(0.5); panel["drawing"].clear()
             set_status("done")
             if voice and job.get("id") and job.get("name"):
                 voice.remember(job["name"].split(" // ")[0], job["id"])
@@ -690,6 +728,7 @@ async def run_ble():
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=watch_panel, daemon=True).start()
     threading.Thread(target=run_http, daemon=True).start()
     global voice
     if os.environ.get("EDECK_NO_VOICE") != "1":

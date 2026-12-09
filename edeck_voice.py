@@ -248,7 +248,9 @@ class Voice:
         said_color = None
         for word, c in self.COLOR_WORDS.items():
             if re.search(rf"\b{word}\b", p): said_color = c; p = re.sub(rf"\b{word}\b", " ", p); break
-        p = re.sub(r"\b(checker(ed|board)?|plaid|striped|stripes|dotted|polka dot|patterned)\b", " ", p)
+        pat = next((v for rx, v in [(r"\bchecker(ed|board)?\b", "checker"), (r"\bstripe[sd]?\b", "stripes"),
+                                     (r"\b(dotted|dots|polka dots?)\b", "dots"), (r"\b(plaid|grid)\b", "grid")] if re.search(rx, p)), None)
+        p = re.sub(r"\b(checker(ed|board)?|plaid|grid|stripe[sd]?|dotted|dots|polka dots?|patterned)\b", " ", p)
         # "labeled as stun counters" / "called poison" / "that says energy": the label is what follows
         m = re.search(r"\b(?:label(?:l?ed)?|called|named|that says|saying|reading)\s+(?:as\s+|it\s+)?(.+)$", p)
         rest = m.group(1) if m else p
@@ -258,7 +260,7 @@ class Voice:
         if kind:
             L = label if "/" in label else label.title()
             color = said_color or next((c for rx, c in self.LABEL_COLOR if re.search(rx, L, re.I)), "black")
-            out["spots"].append({"kind": kind, "label": L[:20], "color": color})
+            out["spots"].append({"kind": kind, "label": L[:20], "color": color, **({"pat": pat, "pc": color, "fill": "white"} if pat else {})})
         elif label:
             out["tags"].append(next((t for t in self.TAGS if t.lower() == label), label.title()[:16]))
 
@@ -292,8 +294,19 @@ class Voice:
         spots = []
         for sp in p["spots"][:8]:
             r = {"d6": 57, "d6s": 43, "d20": 75, "pip": 36}[sp["kind"]]
-            spots.append({"kind": sp["kind"], "label": sp["label"][:20], "color": sp["color"],
-                          "x": max(r, min(400 - r, int(sp["x"]))), "y": max(r, min(600 - r, int(sp["y"])))})
+            spot = {"kind": sp["kind"], "label": sp["label"][:20], "color": sp["color"], "fill": sp["fill"],
+                    "pat": sp["pattern"], "pc": sp["pattern_color"],
+                    "x": max(r, min(400 - r, int(sp["x"]))), "y": max(r, min(600 - r, int(sp["y"])))}
+            if sp["art_kind"] == "symbol" and sp["art"]:
+                spot["art"] = {"sym": re.sub(r"[^A-Z0-9]", "", sp["art"].upper())[:6]}
+            elif sp["art_kind"] == "card" and sp["art"]:
+                old = next((o.get("art") for o in (current or {}).get("spots") or [] if (o.get("art") or {}).get("name", "").lower() == sp["art"].lower()), None)
+                try:
+                    found = old or (lambda c: {"card": c["id"], "name": c["name"]})(self._find(sp["art"]))
+                    spot["art"] = {"card": found["card"], "name": found["name"]}
+                except Exception as e:
+                    log.info("no art for %r: %s", sp["art"], e)
+            spots.append(spot)
         spoken = p.get("spoken") or "Done"
         if p.get("note"): log.info("ai note: %s", p["note"])
         if p["mode"] == "board":

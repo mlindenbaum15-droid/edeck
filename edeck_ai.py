@@ -29,9 +29,14 @@ What the screen can draw:
 - Dice spots are empty boxes where the player sets a physical die or token, with a short label under
   them. Kinds: d6 (16 mm die), d6s (12 mm mini die), d20, pip (a bead or token). A "counter" the player
   tracks with a die is a dice spot (d6 unless they say otherwise); the label says what it counts.
+- Inside a spot (where the die sits) can be a solid fill color, a pattern (stripes, dots, checker, grid)
+  in a second color, or art: a card's artwork (art_kind "card", art = an exact card name, for example a
+  creature's face) or a Magic symbol (art_kind "symbol", art = one of W U B R G C E T Q PW CHAOS P S TK).
+  "color" is the border and label pill. Default fills unless the player says otherwise: health or life
+  blue, +1/+1 green, -1/-1 red, anything else white. Keep fill, pattern and art unchanged on edits
+  unless asked.
 - Only 6 colors exist: {", ".join(COLORS)}. Map other colors to the closest one (purple -> blue,
-  orange or pink -> red, gold -> yellow, gray or silver -> white). Spots can't have patterns; if the
-  player asks for one, say so in "note".
+  orange or pink -> red, gold -> yellow, gray or silver -> white). 
 - Labels are at most 20 characters, tags at most 16, titles at most 24. Use the player's words, trimmed.
 
 Layout (pixels, screen is 400 wide x 600 tall, origin top-left). A card fills x 0-400, y 21-579:
@@ -58,10 +63,15 @@ SPOT = {
         "kind": {"type": "string", "enum": SPOT_KINDS},
         "label": {"type": "string"},
         "color": {"type": "string", "enum": COLORS},
+        "fill": {"type": "string", "enum": COLORS, "description": "Color inside the spot, under the die"},
+        "pattern": {"type": "string", "enum": PATTERNS},
+        "pattern_color": {"type": "string", "enum": COLORS},
+        "art_kind": {"type": "string", "enum": ["none", "card", "symbol"]},
+        "art": {"type": "string", "description": "Card name whose art fills the spot, or a Scryfall symbol code; empty if none"},
         "x": {"type": "integer"},
         "y": {"type": "integer"},
     },
-    "required": ["kind", "label", "color", "x", "y"],
+    "required": ["kind", "label", "color", "fill", "pattern", "pattern_color", "art_kind", "art", "x", "y"],
     "additionalProperties": False,
 }
 SCHEMA = {
@@ -134,7 +144,13 @@ def describe(job):
     """What's on the screen now, in the plan's own terms, for follow-up edits."""
     if not job:
         return "Nothing yet."
-    spots = [{k: sp.get(k) for k in ("kind", "label", "color", "x", "y")} for sp in job.get("spots") or []]
+    spots = []
+    for sp in job.get("spots") or []:
+        art = sp.get("art") or {}
+        spots.append({"kind": sp.get("kind"), "label": sp.get("label"), "color": sp.get("color"), "fill": sp.get("fill") or "auto",
+                      "pattern": sp.get("pat") or "none", "pattern_color": sp.get("pc") or "black",
+                      "art_kind": "card" if art.get("card") else "symbol" if art.get("sym") else "none",
+                      "art": art.get("name") or art.get("sym") or "", "x": sp.get("x"), "y": sp.get("y")})
     if job.get("board"):
         return json.dumps({"mode": "board", "board": {"title": job.get("title"), "background": job.get("bg"), "pattern": job.get("pat"),
                            "pattern_color": job.get("fg"), "title_color": job.get("tc")}, "spots": spots})

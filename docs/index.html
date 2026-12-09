@@ -307,14 +307,17 @@ function parseExtra(part, out) {
   // a color for the spot ("purple ... counter"); the screen has 6 colors, so purple -> blue, orange -> red, ...
   let saidColor = null;
   for (const [w, c] of Object.entries(COLOR_WORDS)) { const re = new RegExp(`\\b${w}\\b`); if (re.test(p)) { saidColor = c; p = p.replace(re, " "); break; } }
-  p = p.replace(/\b(checker(ed|board)?|plaid|striped|stripes|dotted|polka dot|patterned)\b/g, " ");
+  const PATW = [[/\bchecker(ed|board)?\b/, "checker"], [/\bstripe[sd]?\b/, "stripes"], [/\b(dotted|dots|polka dots?)\b/, "dots"], [/\b(plaid|grid)\b/, "grid"]];
+  const patHit = PATW.find(([re]) => re.test(p)); const pat = patHit ? patHit[1] : null;
+  p = p.replace(/\b(checker(ed|board)?|plaid|grid|stripe[sd]?|dotted|dots|polka dots?|patterned)\b/g, " ");
   // "labeled as stun counters" / "called poison": the label is what follows
   const m = p.match(/\b(?:label(?:l?ed)?|called|named|that says|saying|reading)\s+(?:as\s+|it\s+)?(.+)$/);
   const label = (m ? m[1] : p).replace(/\b(d\d+|a|an|the|one|two|three|some|with|for|of|to|track|tracking|die|dice|counters?|spot|box|space|mini|small|little|tiny|bead|beads|pip|marker|glass|put|add|on|it|please|labeled|labelled|as)\b/g, " ")
                  .replace(/[.!?]/g, "").replace(/\s+/g, " ").trim();
   if (kind) {
     const L = label.includes("/") ? label : titleCase(label);
-    out.spots.push({ kind, label: L.slice(0, 20), color: saidColor || (LABEL_COLOR.find(([re]) => re.test(L)) || [0, "black"])[1] });
+    const color = saidColor || (LABEL_COLOR.find(([re]) => re.test(L)) || [0, "black"])[1];
+    out.spots.push({ kind, label: L.slice(0, 20), color, ...(pat ? { pat, pc: color, fill: "white" } : {}) });
   } else if (label) {
     const tag = TAGS.find(t => t.toLowerCase() === label) || titleCase(label).slice(0, 16);
     out.tags.push(tag);
@@ -445,14 +448,16 @@ function renderControls() {
   $("spots").innerHTML = "";
   ov.spots.forEach((sp, i) => {
     const r = document.createElement("div"); r.className = "spot" + (i === selSpot ? " sel" : "");
-    r.innerHTML = `<span class="k">${SPOT_NAME[sp.kind]}</span><input type="text" maxlength="20" placeholder="Label (e.g. Stun)"><button type="button" class="sw" title="Color"></button><button type="button" title="Remove">✕</button>`;
+    r.innerHTML = `<span class="k">${SPOT_NAME[sp.kind]}</span><input type="text" maxlength="20" placeholder="Label (e.g. Stun)"><button type="button" class="sw" title="Border and label color"></button><button type="button" title="Inside: color, pattern, art">🎨</button><button type="button" title="Remove">✕</button>`;
     const inp = r.querySelector("input"); inp.value = sp.label || "";
     const sw = r.querySelector(".sw"); sw.style.background = rgb(sp.color || "black");
     sw.onclick = () => { sp.color = COLORS[(COLORS.indexOf(sp.color || "black") + 1) % COLORS.length]; selSpot = i; renderControls(); draw(); };
     inp.oninput = () => { sp.label = inp.value; draw(); };
     inp.onfocus = () => { selSpot = i; draw(); };
-    r.querySelector("button[title=Remove]").onclick = () => { ov.spots.splice(i, 1); selSpot = -1; renderControls(); draw(); };
+    r.querySelector("button[title=Remove]").onclick = () => { ov.spots.splice(i, 1); selSpot = -1; openStyle = -1; renderControls(); draw(); };
+    r.querySelector("button[title^=Inside]").onclick = () => { openStyle = openStyle === i ? -1 : i; selSpot = i; renderControls(); draw(); };
     $("spots").append(r);
+    if (openStyle === i) $("spots").append(spotStylePanel(sp));
   });
   $("style").innerHTML = "";
   if (!cur) {
@@ -473,6 +478,48 @@ function renderControls() {
   $("prev").textContent = epaper ? "Real colors" : "E-paper colors";
 }
 const COLORS = ["black", "white", "yellow", "red", "blue", "green"], PATTERNS = ["none", "stripes", "dots", "checker", "grid"];
+let openStyle = -1;
+function spotStylePanel(sp) {
+  const box = document.createElement("div"); box.style.cssText = "border:1px solid var(--line);border-radius:10px;padding:8px;margin:4px 0 10px";
+  const row = (label, opts, cur, set, isColor) => {
+    const r = document.createElement("div"); r.className = "srow"; r.innerHTML = `<span>${label}</span>`;
+    for (const o of opts) {
+      const b = document.createElement("button"); b.type = "button";
+      if (isColor) { b.className = "sw" + (cur === o ? " sel" : ""); b.style.background = rgb(o); b.title = o; }
+      else { b.className = "pill" + (cur === o ? " sel" : ""); b.textContent = o[0].toUpperCase() + o.slice(1); }
+      b.onclick = () => { set(o); renderControls(); draw(); }; r.append(b);
+    }
+    box.append(r);
+  };
+  row("Inside color" + (sp.fill ? "" : " (automatic)"), COLORS, sp.fill || defaultFill(sp.label), o => sp.fill = o, true);
+  row("Pattern", PATTERNS, sp.pat || "none", o => sp.pat = o);
+  if ((sp.pat || "none") !== "none") row("Pattern color", COLORS, sp.pc || "black", o => sp.pc = o, true);
+  const a = document.createElement("div"); a.className = "srow"; a.innerHTML = `<span>Art inside</span>`;
+  const none = document.createElement("button"); none.type = "button"; none.className = "pill" + (!sp.art ? " sel" : ""); none.textContent = "None";
+  none.onclick = () => { delete sp.art; renderControls(); draw(); }; a.append(none);
+  for (const c of ["W", "U", "B", "R", "G", "C", "E", "T", "PW", "P", "CHAOS"]) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "pill symchip" + (sp.art?.sym === c ? " sel" : "");
+    b.innerHTML = `<img src="${symUrl(c)}" alt="${c}">`; b.onclick = () => { sp.art = { sym: c }; renderControls(); draw(); }; a.append(b);
+  }
+  box.append(a);
+  const f = document.createElement("form"); f.className = "row"; f.innerHTML = `<input type="search" placeholder="Creature art, e.g. goblin"><button class="btn">Find</button>`;
+  const res = document.createElement("div"); res.className = "artgrid";
+  f.onsubmit = async e => {
+    e.preventDefault(); res.textContent = "Loading…";
+    try {
+      const d = await (await fetch(`${API}/cards/search?` + new URLSearchParams({ q: f.querySelector("input").value.trim() || "t:creature", unique: "art", order: "edhrec" }))).json();
+      res.innerHTML = "";
+      for (const c of (d.data || []).slice(0, 30)) {
+        const u = img(c, 0, "art_crop"); if (!u) continue;
+        const im = document.createElement("img"); im.src = u; im.loading = "lazy"; im.title = c.name;
+        im.onclick = () => { sp.art = { card: c.id, name: c.name }; renderControls(); draw(); }; res.append(im);
+      }
+      if (!res.children.length) res.textContent = "No art found.";
+    } catch (err) { res.textContent = "Search failed."; }
+  };
+  box.append(f, res);
+  return box;
+}
 const SPOT_NAME = { d6: "D6", d6s: "Mini D6", d20: "D20", pip: "Token" };
 for (const [k, n] of Object.entries(SPOT_NAME)) {
   const b = document.createElement("button"); b.type = "button"; b.className = "pill"; b.textContent = "+ " + n;
@@ -522,13 +569,53 @@ function spotPath(ctx, sp) {
   else if (sp.kind === "pip") ctx.arc(x, y, r, 0, 2 * Math.PI);
   else ctx.roundRect(x - r, y - r, 2 * r, 2 * r, 10);
 }
+// Inside a spot: fill color, pattern, or art (same as spot_fill_image() in edeck_server.py)
+function defaultFill(label) {
+  const l = (label || "").toLowerCase();
+  if (l.includes("+1/+1")) return "green";
+  if (l.includes("-1/-1")) return "red";
+  if (/\b(life|health|hp)\b/.test(l)) return "blue";
+  return "white";
+}
+const spotArt = {};
+function spotArtImg(art) {
+  const key = art.card ? "c" + art.card : "s" + art.sym;
+  if (!(key in spotArt)) {
+    spotArt[key] = null;
+    const i = new Image(); i.crossOrigin = "anonymous";
+    i.onload = () => { spotArt[key] = i; draw(); };
+    i.src = art.card ? `${API}/cards/${art.card}?format=image&version=art_crop` : symUrl(art.sym);
+  }
+  return spotArt[key];
+}
+function spotFill(ctx, sp, r) {
+  const x0 = sp.x - r, y0 = sp.y - r, w = 2 * r;
+  ctx.save(); spotPath(ctx, sp); ctx.clip();
+  ctx.fillStyle = rgb(sp.fill || defaultFill(sp.label)); ctx.fillRect(x0, y0, w, w);
+  ctx.fillStyle = rgb(sp.pc || "black");
+  const pat = sp.pat || "none";
+  if (pat === "stripes") for (let k = -w; k < w; k += 20) { ctx.beginPath(); ctx.moveTo(x0 + k, y0); ctx.lineTo(x0 + k + 10, y0); ctx.lineTo(x0 + k + 10 + w, y0 + w); ctx.lineTo(x0 + k + w, y0 + w); ctx.fill(); }
+  else if (pat === "dots") { let row = 0; for (let y = 8; y < w; y += 16, row++) for (let x = row % 2 ? 8 : 0; x < w + 8; x += 16) { ctx.beginPath(); ctx.arc(x0 + x, y0 + y, 3.5, 0, 7); ctx.fill(); } }
+  else if (pat === "checker") { for (let y = 0; y < w; y += 14) for (let x = 0; x < w; x += 14) if ((x / 14 + y / 14) % 2) ctx.fillRect(x0 + x, y0 + y, 14, 14); }
+  else if (pat === "grid") { for (let x = 0; x < w; x += 12) ctx.fillRect(x0 + x, y0, 2, w); for (let y = 0; y < w; y += 12) ctx.fillRect(x0, y0 + y, w, 2); }
+  let art = false;
+  if (sp.art && (sp.art.card || sp.art.sym)) {
+    art = true; const im = spotArtImg(sp.art);
+    if (im && sp.art.card) { const s = Math.max(w / im.width, w / im.height); ctx.filter = "saturate(1.4)"; ctx.drawImage(im, sp.x - im.width * s / 2, sp.y - im.height * s / 2, im.width * s, im.height * s); ctx.filter = "none"; }
+    else if (im) { const s = w * 0.7; ctx.drawImage(im, sp.x - s / 2, sp.y - s / 2, s, s); }
+  }
+  ctx.restore();
+  return pat !== "none" || art;
+}
 function drawSpots(ctx, spots) {
   spots.forEach((sp, i) => {
     const r = SPOT[sp.kind] / 2;
     const c = sp.color || "black";
-    spotPath(ctx, sp); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = rgb(c === "white" ? "black" : c); ctx.stroke();
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#000";
-    if (SPOT_TEXT[sp.kind]) { ctx.font = "bold 14px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillText(SPOT_TEXT[sp.kind], sp.x, sp.y); }
+    const busy = spotFill(ctx, sp, r), fill = sp.fill || defaultFill(sp.label);
+    const edge = c === "white" || (c === fill && !busy) ? "black" : c;
+    spotPath(ctx, sp); ctx.lineWidth = 6; ctx.strokeStyle = rgb(edge); ctx.stroke();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = rgb(ink(fill));
+    if (SPOT_TEXT[sp.kind] && !busy) { ctx.font = "bold 14px 'DejaVu Sans', Verdana, sans-serif"; ctx.fillText(SPOT_TEXT[sp.kind], sp.x, sp.y); }
     if (sp.label) {
       ctx.font = "bold 18px 'DejaVu Sans', Verdana, sans-serif";
       const w = Math.round(ctx.measureText(sp.label).width) + 20;

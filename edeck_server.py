@@ -121,6 +121,69 @@ def label_box(kind, x, y, w):
     lx = min(max(x - w / 2, 2), W - 2 - w)
     return lx, ly
 
+def default_fill(label):
+    """Matt's defaults: health blue, +1/+1 green, -1/-1 red; anything else white."""
+    l = (label or "").lower()
+    if "+1/+1" in l: return "green"
+    if "-1/-1" in l: return "red"
+    if re.search(r"\b(life|health|hp)\b", l): return "blue"
+    return "white"
+
+def spot_art(art):
+    """Picture for inside a spot: {"card": scryfall id} (art crop) or {"sym": "W"} (Magic symbol). None if unavailable."""
+    import subprocess
+    try:
+        if art.get("card"):
+            cid = str(uuid.UUID(str(art["card"])))
+            path = os.path.join(CACHE, f"art-{cid}.img")
+            if not os.path.exists(path):
+                url = f"https://api.scryfall.com/cards/{cid}?format=image&version=art_crop"
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "EDeckDemo/0.5", "Accept": "image/*"}), timeout=8) as r:
+                    open(path, "wb").write(r.read())
+            return Image.open(path).convert("RGB")
+        if art.get("sym"):
+            code = re.sub(r"[^A-Z0-9]", "", str(art["sym"]).upper())[:6]
+            path = os.path.join(CACHE, f"sym-{code}.png")
+            if not os.path.exists(path):
+                with urllib.request.urlopen(urllib.request.Request(f"https://svgs.scryfall.io/card-symbols/{code}.svg", headers={"User-Agent": "EDeckDemo/0.5"}), timeout=8) as r:
+                    svg = r.read()
+                png = subprocess.run(["rsvg-convert", "-w", "160", "-h", "160"], input=svg, capture_output=True, check=True).stdout
+                open(path, "wb").write(png)
+            return Image.open(path).convert("RGBA")
+    except Exception as e:
+        log.info("spot art unavailable (%s)", e)
+    return None
+
+def spot_fill_image(s, w, h):
+    """What goes inside a spot (keep in sync with spotFill() in docs/index.html)."""
+    fill = s.get("fill") or default_fill(s.get("label"))
+    base = Image.new("RGB", (w, h), COL[fill])
+    d = ImageDraw.Draw(base)
+    pc, pat = COL[s.get("pc") or "black"], s.get("pat") or "none"
+    if pat == "stripes":
+        for k in range(-h, w, 20): d.polygon([(k, 0), (k + 10, 0), (k + 10 + h, h), (k + h, h)], fill=pc)
+    elif pat == "dots":
+        for row, yy in enumerate(range(8, h, 16)):
+            for xx in range(8 if row % 2 else 0, w + 8, 16): d.ellipse((xx - 3, yy - 3, xx + 3, yy + 3), fill=pc)
+    elif pat == "checker":
+        for yy in range(0, h, 14):
+            for xx in range(0, w, 14):
+                if (xx // 14 + yy // 14) % 2: d.rectangle((xx, yy, xx + 13, yy + 13), fill=pc)
+    elif pat == "grid":
+        for xx in range(0, w, 12): d.rectangle((xx, 0, xx + 1, h), fill=pc)
+        for yy in range(0, h, 12): d.rectangle((0, yy, w, yy + 1), fill=pc)
+    art = spot_art(s["art"]) if isinstance(s.get("art"), dict) else None
+    if art is not None:
+        if art.mode == "RGBA":                     # symbol: centered, on the fill
+            a = art.copy(); a.thumbnail((int(w * 0.7), int(h * 0.7)), Image.LANCZOS)
+            base.paste(a, ((w - a.width) // 2, (h - a.height) // 2), a)
+        else:                                      # card art: fill the spot
+            sc = max(w / art.width, h / art.height)
+            a = art.resize((int(art.width * sc) + 1, int(art.height * sc) + 1), Image.LANCZOS)
+            base.paste(a, (-(a.width - w) // 2, -(a.height - h) // 2))
+            base = ImageEnhance.Color(base).enhance(1.4)
+    return base, fill, (pat != "none" or art is not None)
+
 def draw_spots(img, spots):
     if not spots: return img
     d = ImageDraw.Draw(img)
@@ -129,12 +192,21 @@ def draw_spots(img, spots):
         kind, x, y = s["kind"], s["x"], s["y"]
         shape, pts = spot_shape(kind, x, y)
         c = s.get("color", "black")
-        edge = BLACK if c == "white" else COL[c]
-        if shape == "poly": d.polygon(pts, fill=WHITE, outline=edge, width=6)
-        elif shape == "circle": d.ellipse(pts, fill=WHITE, outline=edge, width=6)
-        else: d.rounded_rectangle(pts, radius=10, fill=WHITE, outline=edge, width=6)
-        if SPOT_TEXT[kind]:
-            d.text((x, y), SPOT_TEXT[kind], font=f14, fill=BLACK, anchor="mm")
+        r = SPOT[kind] // 2
+        box = (int(x - r), int(y - r))
+        fill_img, fill, busy = spot_fill_image(s, 2 * r, 2 * r)
+        edge = BLACK if c == "white" or (c == fill and not busy) else COL[c]   # keep the edge visible on a same-color fill
+        mask = Image.new("L", (2 * r, 2 * r), 0); md = ImageDraw.Draw(mask)
+        local = [(px - box[0], py - box[1]) for px, py in pts] if shape == "poly" else (pts[0] - box[0], pts[1] - box[1], pts[2] - box[0], pts[3] - box[1])
+        if shape == "poly": md.polygon(local, fill=255)
+        elif shape == "circle": md.ellipse(local, fill=255)
+        else: md.rounded_rectangle(local, radius=10, fill=255)
+        img.paste(fill_img, box, mask)
+        if shape == "poly": d.polygon(pts, outline=edge, width=6)
+        elif shape == "circle": d.ellipse(pts, outline=edge, width=6)
+        else: d.rounded_rectangle(pts, radius=10, outline=edge, width=6)
+        if SPOT_TEXT[kind] and not busy:
+            d.text((x, y), SPOT_TEXT[kind], font=f14, fill=ink(fill), anchor="mm")
         if s.get("label"):
             w = int(d.textlength(s["label"], font=f18)) + 20
             lx, ly = label_box(kind, x, y, w)
@@ -279,7 +351,11 @@ def clean(msg):
         if sp.get("kind") not in SPOT: continue
         spots.append({"kind": sp["kind"], "x": max(0, min(W, int(sp["x"]))), "y": max(0, min(H, int(sp["y"]))),
                       "label": str(sp.get("label", ""))[:20],
-                      "color": sp.get("color") if sp.get("color") in COL else "black"})
+                      "color": sp.get("color") if sp.get("color") in COL else "black",
+                      **({"fill": sp["fill"]} if sp.get("fill") in COL else {}),
+                      **({"pat": sp["pat"]} if sp.get("pat") in PATTERNS else {}),
+                      **({"pc": sp["pc"]} if sp.get("pc") in COL else {}),
+                      **({"art": {k: str(v)[:40] for k, v in sp["art"].items() if k in ("card", "sym", "name")}} if isinstance(sp.get("art"), dict) else {})})
     if msg.get("op") == "board":
         col = lambda k, dflt: msg.get(k) if msg.get(k) in COL else dflt
         return {"board": True, "title": str(msg.get("title", ""))[:24], "spots": spots, "name": str(msg.get("title", ""))[:24],

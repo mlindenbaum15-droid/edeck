@@ -273,7 +273,8 @@ class Voice:
         try:
             import edeck_ai
             if edeck_ai.has_key():
-                return self._make_ai(text, edeck_ai.plan(text))
+                current = self.s.state.get("card")           # what's on the screen now, for "move it down" etc.
+                return self._make_ai(text, edeck_ai.plan(text, current), current)
         except Exception as e:
             log.warning("AI understanding failed (%s), using the fixed rules", e)
         return self._make_rules(text)
@@ -287,20 +288,28 @@ class Voice:
             used.append(pos); sp["x"], sp["y"] = pos
         return spots
 
-    def _make_ai(self, text, p):
-        spots = [{"kind": sp["kind"], "label": sp["label"][:20], "color": sp["color"], "position": sp["position"]} for sp in p["spots"][:8]]
+    def _make_ai(self, text, p, current=None):
+        spots = []
+        for sp in p["spots"][:8]:
+            r = {"d6": 57, "d6s": 43, "d20": 75, "pip": 36}[sp["kind"]]
+            spots.append({"kind": sp["kind"], "label": sp["label"][:20], "color": sp["color"],
+                          "x": max(r, min(400 - r, int(sp["x"]))), "y": max(r, min(600 - r, int(sp["y"])))})
         spoken = p.get("spoken") or "Done"
         if p.get("note"): log.info("ai note: %s", p["note"])
         if p["mode"] == "board":
             b = p["board"]
             return ({"op": "board", "title": b["title"][:24], "bg": b["background"], "pat": b["pattern"],
                      "fg": b["pattern_color"], "tc": b["title_color"],
-                     "spots": self._place(spots, self.BOARD_POS, self.BOARD_SLOTS)}, spoken)
-        name = p["card"] + (" token" if p["is_token"] and "token" not in p["card"].lower() else "")
-        card = self._find(name)
+                     "spots": spots}, spoken)
+        cur = current or {}
+        if p.get("action") == "edit" and cur.get("id") and p["card"].lower() == (cur.get("name") or "").lower():
+            card = {"id": cur["id"], "name": cur["name"], "card_faces": [1, 2] if p["back_face"] or cur.get("face") == "back" else None}
+        else:
+            name = p["card"] + (" token" if p["is_token"] and "token" not in p["card"].lower() else "")
+            card = self._find(name)
         face = "back" if p["back_face"] and card.get("card_faces") and not card.get("image_uris") else "front"
         job = {"op": "show", "id": card["id"], "face": face, "name": card["name"], "counters": {},
-               "tags": [t[:16] for t in p["tags"][:6]], "spots": self._place(spots, self.CARD_POS, self.CARD_SLOTS)}
+               "tags": [t[:16] for t in p["tags"][:6]], "spots": spots}
         return job, spoken
 
     def _make_rules(self, text):

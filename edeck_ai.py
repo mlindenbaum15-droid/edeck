@@ -34,6 +34,19 @@ What the screen can draw:
   player asks for one, say so in "note".
 - Labels are at most 20 characters, tags at most 16, titles at most 24. Use the player's words, trimmed.
 
+Layout (pixels, screen is 400 wide x 600 tall, origin top-left). A card fills x 0-400, y 21-579:
+its name bar is y 30-75, the art box about y 80-330, the type line about y 335-360, the rules text box
+about y 365-545, and the power/toughness box is at the bottom right (x 300-390, y 505-550).
+A board has its title band at y 0-68; the rest is free. Spot sizes (width and height): d6 114, d6s 86,
+d20 150, pip 72. Each spot's label pill sits 6 px under it, 30 px tall (above it if near the bottom).
+Give each spot's center as x, y. Keep spots fully on screen and not overlapping each other.
+Default placement on a card: over the art box (it hides the art but keeps the rules text readable).
+
+Context: you may be shown what is on the screen right now. If the request changes that ("move the stun
+counter down", "make it red", "add a D20 for life", "flip it"), set action "edit" and return the whole
+updated plan: keep everything they didn't mention exactly as it is (same card, labels, colors,
+positions). If they ask for something new, set action "new".
+
 Choose "card" unless they clearly ask for a board, tray, mat or tracker with no card on it.
 For tokens, set is_token and put the token's description (for example "2/2 black Zombie") in card.
 If they want something the screen can't do, do the closest thing and explain it in one short sentence
@@ -45,14 +58,16 @@ SPOT = {
         "kind": {"type": "string", "enum": SPOT_KINDS},
         "label": {"type": "string"},
         "color": {"type": "string", "enum": COLORS},
-        "position": {"type": "string", "enum": POSITIONS},
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
     },
-    "required": ["kind", "label", "color", "position"],
+    "required": ["kind", "label", "color", "x", "y"],
     "additionalProperties": False,
 }
 SCHEMA = {
     "type": "object",
     "properties": {
+        "action": {"type": "string", "enum": ["new", "edit"]},
         "mode": {"type": "string", "enum": ["card", "board"]},
         "card": {"type": "string", "description": "Exact card name, or a token description; empty for a board"},
         "is_token": {"type": "boolean"},
@@ -74,7 +89,7 @@ SCHEMA = {
         "note": {"type": "string"},
         "spoken": {"type": "string"},
     },
-    "required": ["mode", "card", "is_token", "back_face", "tags", "spots", "board", "note", "spoken"],
+    "required": ["action", "mode", "card", "is_token", "back_face", "tags", "spots", "board", "note", "spoken"],
     "additionalProperties": False,
 }
 
@@ -115,7 +130,19 @@ def check_key():
         return f"error {e.status_code}"
 
 
-def plan(text):
+def describe(job):
+    """What's on the screen now, in the plan's own terms, for follow-up edits."""
+    if not job:
+        return "Nothing yet."
+    spots = [{k: sp.get(k) for k in ("kind", "label", "color", "x", "y")} for sp in job.get("spots") or []]
+    if job.get("board"):
+        return json.dumps({"mode": "board", "board": {"title": job.get("title"), "background": job.get("bg"), "pattern": job.get("pat"),
+                           "pattern_color": job.get("fg"), "title_color": job.get("tc")}, "spots": spots})
+    return json.dumps({"mode": "card", "card": job.get("name"), "back_face": job.get("face") == "back",
+                       "tags": job.get("tags") or [], "spots": spots})
+
+
+def plan(text, current=None):
     """Ask Claude for a drawing plan. Returns a dict matching SCHEMA, or raises."""
     resp = _client().beta.messages.create(
         model=MODEL,
@@ -124,7 +151,7 @@ def plan(text):
         fallbacks="default",                   # if a safety check declines, another model answers
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         system=SYSTEM,
-        messages=[{"role": "user", "content": f"Spoken request: {text}"}],
+        messages=[{"role": "user", "content": f"On the screen now: {describe(current)}\n\nSpoken request: {text}"}],
     )
     if resp.stop_reason == "refusal":
         raise RuntimeError("the AI declined that request")

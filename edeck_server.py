@@ -329,6 +329,16 @@ def join_wifi(ssid, psk):
     set_status("wifi connected" if r.returncode == 0 else "wifi failed: " + (r.stderr.strip().split(":")[-1].strip()[:40] or "error"))
 
 voice = None
+
+def set_ai_key(key):
+    import edeck_ai
+    try:
+        edeck_ai.save_key(key)
+    except Exception as e:
+        return set_status("ai key failed: " + str(e)[:40])
+    set_status("checking ai key")
+    err = edeck_ai.check_key()
+    set_status("ai ready" if err is None else "ai key failed: " + err)
 wifi_list = []
 
 def scan_wifi():
@@ -364,6 +374,8 @@ def handle_cmd(msg):
         if not voice: raise ValueError("voice not running")
         names = [str(n)[:80] for n in (msg.get("names") or [])][:250]
         threading.Thread(target=voice.cache_deck, args=(names,), daemon=True).start()
+    elif op == "aikey":           # Anthropic API key for plain-speech understanding (never logged)
+        threading.Thread(target=set_ai_key, args=(str(msg.get("key", "")),), daemon=True).start()
     elif op == "listen":          # same as a tap of the Pi's button: start, or stop if already recording
         if voice: voice.on_button(True, "phone")
     elif op == "img":

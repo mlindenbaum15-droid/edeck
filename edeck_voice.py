@@ -262,7 +262,48 @@ class Voice:
         elif label:
             out["tags"].append(next((t for t in self.TAGS if t.lower() == label), label.title()[:16]))
 
+    CARD_POS = {"top-left": (110, 205), "top-right": (290, 205), "middle-left": (110, 330), "middle-right": (290, 330),
+                "center": (200, 310), "bottom-left": (110, 430), "bottom-right": (290, 430), "bottom-center": (200, 520)}
+    BOARD_POS = {"top-left": (110, 160), "top-right": (290, 160), "middle-left": (110, 330), "middle-right": (290, 330),
+                 "center": (200, 330), "bottom-left": (110, 500), "bottom-right": (290, 500), "bottom-center": (200, 500)}
+    BOARD_SLOTS = [(110, 160), (290, 160), (110, 330), (290, 330), (110, 500), (290, 500)]
+
     def make(self, text):
+        """AI understanding when a key is set and it's online; the fixed rules otherwise."""
+        try:
+            import edeck_ai
+            if edeck_ai.has_key():
+                return self._make_ai(text, edeck_ai.plan(text))
+        except Exception as e:
+            log.warning("AI understanding failed (%s), using the fixed rules", e)
+        return self._make_rules(text)
+
+    def _place(self, spots, named, slots):
+        used = []
+        for sp in spots:
+            pos = named.get(sp.pop("position", "auto"))
+            if pos is None or pos in used:
+                pos = next((p for p in slots if p not in used), slots[len(used) % len(slots)])
+            used.append(pos); sp["x"], sp["y"] = pos
+        return spots
+
+    def _make_ai(self, text, p):
+        spots = [{"kind": sp["kind"], "label": sp["label"][:20], "color": sp["color"], "position": sp["position"]} for sp in p["spots"][:8]]
+        spoken = p.get("spoken") or "Done"
+        if p.get("note"): log.info("ai note: %s", p["note"])
+        if p["mode"] == "board":
+            b = p["board"]
+            return ({"op": "board", "title": b["title"][:24], "bg": b["background"], "pat": b["pattern"],
+                     "fg": b["pattern_color"], "tc": b["title_color"],
+                     "spots": self._place(spots, self.BOARD_POS, self.BOARD_SLOTS)}, spoken)
+        name = p["card"] + (" token" if p["is_token"] and "token" not in p["card"].lower() else "")
+        card = self._find(name)
+        face = "back" if p["back_face"] and card.get("card_faces") and not card.get("image_uris") else "front"
+        job = {"op": "show", "id": card["id"], "face": face, "name": card["name"], "counters": {},
+               "tags": [t[:16] for t in p["tags"][:6]], "spots": self._place(spots, self.CARD_POS, self.CARD_SLOTS)}
+        return job, spoken
+
+    def _make_rules(self, text):
         back = re.compile(r"\b(on )?(the )?(back|flip(ped)?|other) (side|face)( of)?\b|\b(transformed|flipped)\b", re.I)
         is_back = bool(back.search(text)); text = back.sub(" ", text)
         low = text.lower()

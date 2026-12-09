@@ -3,9 +3,9 @@
 set -e
 apt-get install -y python3-venv python3-pil python3-spidev python3-gpiozero python3-lgpio python3-dbus-next python3-evdev python3-numpy alsa-utils espeak-ng bluez fonts-dejavu-core
 mkdir -p /opt/edeck
-cp -r edeck_server.py edeck_voice.py docs /opt/edeck/
+cp -r edeck_server.py edeck_voice.py edeck_ai.py docs /opt/edeck/
 [ -d /opt/edeck/venv ] || python3 -m venv --system-site-packages /opt/edeck/venv
-/opt/edeck/venv/bin/pip install -q faster-whisper
+/opt/edeck/venv/bin/pip install -q faster-whisper anthropic
 # Short press of the Pi 5 power button = "listen" (holding it still forces power off)
 mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nHandlePowerKey=ignore\n' > /etc/systemd/logind.conf.d/edeck.conf

@@ -164,6 +164,10 @@
   <p class="vsmall">Paste a deck list (one card per line, like "1 Sol Ring"). The Pi downloads the pictures now, so they work with no internet later.</p>
   <form id="deckf"><textarea id="deck" rows="6" style="width:100%;font:15px system-ui;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px"></textarea>
     <button class="btn primary" style="margin-top:6px">Save to the Pi</button></form>
+  <h3 style="margin:18px 0 4px">Smarter understanding (AI)</h3>
+  <p class="vsmall">Paste an Anthropic API key so the Pi's button understands plain speech. It goes straight to the Pi over Bluetooth and stays there. Without one, the Pi uses its built-in rules.</p>
+  <form id="aif"><input id="aikey" type="password" placeholder="sk-ant-…" autocomplete="off" style="width:100%;margin-bottom:6px">
+    <button class="btn primary">Save to the Pi</button></form>
   <h3 style="margin:18px 0 4px">Talk to the Pi</h3>
   <p class="vsmall">Same as tapping the Pi's button: tap once to start, talk, tap again to stop. The Pi's red light is on while it records.</p>
   <button class="btn" id="pilisten" type="button">🎙 Pi, listen</button>
@@ -260,6 +264,7 @@ async function showNets() {
 }
 $("wifif").onsubmit = e => { e.preventDefault(); if ($("ssid").value.trim()) piCmd({ op: "wifi", ssid: $("ssid").value.trim(), psk: $("psk").value }, "Sent. Watch the status line."); };
 $("deckf").onsubmit = e => { e.preventDefault(); const names = $("deck").value.split("\n").map(x => x.trim()).filter(x => x && !/^(deck|sideboard|commander|companion)$/i.test(x)); if (names.length) piCmd({ op: "cache", names }, `Saving ${names.length} cards on the Pi…`); };
+$("aif").onsubmit = e => { e.preventDefault(); const k = $("aikey").value.trim(); if (k) { piCmd({ op: "aikey", key: k }, "Sent. Checking the key…"); $("aikey").value = ""; } };
 $("pilisten").onclick = () => piCmd({ op: "listen" }, "Tapped the Pi's button");
 
 // ---------- "Make a card": say (or type) what you want, get a ready-to-send preview ----------
@@ -677,7 +682,7 @@ function dither(ctx) {   // Floyd-Steinberg to the panel's 6 colors
 // ---------- connection: Bluetooth (main) or Wi-Fi when this page is served by the Pi ----------
 let bt = null, dev = null, wifi = false;
 function toast(t, ms = 2500) { const el = $("toast"); el.textContent = t; el.style.display = "block"; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = "none", ms); }
-const NICE = { "scanning wifi": "looking for Wi-Fi…", "wifi list ready": "pick your Wi-Fi in ⚙", listening: "listening on the Pi mic…", thinking: "working out what you said…", "joining wifi": "joining Wi-Fi…", ready: "ready", queued: "got it", loading: "loading card", "need-image": "sending picture…", receiving: "receiving picture", drawing: "drawing (about 25 s)", done: "done" };
+const NICE = { "checking ai key": "checking the AI key…", "ai ready": "AI ready", "scanning wifi": "looking for Wi-Fi…", "wifi list ready": "pick your Wi-Fi in ⚙", listening: "listening on the Pi mic…", thinking: "working out what you said…", "joining wifi": "joining Wi-Fi…", ready: "ready", queued: "got it", loading: "loading card", "need-image": "sending picture…", receiving: "receiving picture", drawing: "drawing (about 25 s)", done: "done" };
 function setStatus(t) { $("status").textContent = t ? "EDeck: " + (NICE[t] || t) : ""; }
 function connUI() {
   const on = !!bt;
@@ -722,6 +727,8 @@ $("onnow").onclick = async () => { if (lastSent.op === "board") return openBoard
 async function onStatus(s) {
   setStatus(s);
   if (s === "wifi list ready") showNets();
+  if (s === "ai ready") toast("✅ The Pi understands plain speech now", 6000);
+  else if (s.startsWith("ai key failed")) toast("❌ " + s, 8000);
   if (s === "wifi connected") toast("✅ The Pi is on Wi-Fi", 6000);
   else if (s.startsWith("wifi failed")) toast("❌ Wi-Fi didn't work: " + s.slice(13), 8000);
   else if (s.startsWith("saved ")) toast("✅ " + s + " on the Pi", 6000);
